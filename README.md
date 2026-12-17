@@ -47,7 +47,12 @@ You need [Decky Loader](https://decky.xyz) and a sudo password (in Konsole run `
 1. Switch to Desktop Mode and open **Konsole**.
 2. Run:
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/MichaelBauza/steamdeck-ultramax/main/scripts/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/MichaelBauza/UltraDeck/main/scripts/install.sh | bash
+   ```
+   If the repo is private, that download fails. Instead open the repo in the Deck's browser while signed in
+   to GitHub, choose **Code > Download ZIP**, then run:
+   ```bash
+   cd ~/Downloads && unzip -o UltraDeck-main.zip && bash UltraDeck-main/scripts/install.sh UltraDeck-main.zip
    ```
 3. Return to Gaming Mode, press `...`, open the Decky (plug) tab and pick **UltraMax**.
 

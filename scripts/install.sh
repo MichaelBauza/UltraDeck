@@ -3,7 +3,7 @@
 # Needs: Decky Loader installed, and a sudo password set (run `passwd` once).
 set -euo pipefail
 
-REPO="${ULTRAMAX_REPO:-MichaelBauza/steamdeck-ultramax}"
+REPO="${ULTRAMAX_REPO:-MichaelBauza/UltraDeck}"
 BRANCH="${ULTRAMAX_BRANCH:-main}"
 PLUGINS="$HOME/homebrew/plugins"
 DEST="$PLUGINS/UltraMax"
@@ -15,9 +15,22 @@ fi
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-echo "Downloading UltraMax from github.com/$REPO ($BRANCH)..."
-curl -fsSL "https://github.com/$REPO/archive/refs/heads/$BRANCH.tar.gz" | tar -xz -C "$tmp"
-src="$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n1)"
+if [ -n "${1:-}" ]; then
+  # Install from a downloaded archive (e.g. GitHub's "Download ZIP"), useful for private repos.
+  echo "Installing from $1..."
+  case "$1" in
+    *.zip) python3 -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$1" "$tmp" ;;
+    *) tar -xzf "$1" -C "$tmp" ;;
+  esac
+else
+  echo "Downloading UltraMax from github.com/$REPO ($BRANCH)..."
+  if ! curl -fsSL "https://github.com/$REPO/archive/refs/heads/$BRANCH.tar.gz" | tar -xz -C "$tmp"; then
+    echo "Download failed. If the repo is private, download it as ZIP in a browser and run:"
+    echo "  bash install.sh ~/Downloads/UltraDeck-main.zip"
+    exit 1
+  fi
+fi
+src="$(dirname "$(find "$tmp" -maxdepth 3 -name plugin.json | head -n1)")"
 
 if [ ! -f "$src/dist/index.js" ]; then
   echo "Download doesn't contain a built plugin (dist/index.js missing)."
