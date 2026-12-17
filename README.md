@@ -158,8 +158,11 @@ raises. Realistic results:
   *Max* can be slightly slower than *Smooth* because the CPU takes budget from the GPU; that's what the per-game
   setting is for.
 
-For bigger gains, combine with Steam's built-in options: a lower resolution plus FSR scaling, or a frame limit
-(e.g. 45/90 Hz on the OLED) for steadier frame pacing.
+For bigger gains, turn on the **Upscaler (UltraScale)** section of the panel. It renders games below 1280x800,
+rebuilds the image with FSR at a sharpness tuned per preset, and records measured FPS per game. The
+*Performance* preset targets about +50% FPS in GPU-bound games (estimate: +41% to +55%). The *Target FPS* mode
+picks the sharpest preset that holds your frame rate, learning per game. Details, the DLSS comparison and the
+quality sweep are in [UPSCALER.md](UPSCALER.md).
 
 FPS comes from gamescope's per-app frame statistics, which need Gaming Mode on a recent SteamOS (3.7+).
 On older builds the FPS row shows "unavailable" and everything else still works.

@@ -12,6 +12,7 @@ from ultramax.gamescope_fps import FpsMonitor
 from ultramax.metrics import Metrics
 from ultramax.safety import ThermalGuard, limit_mode, read_health
 from ultramax.tuning import PRESET_LABELS, PRESETS, Tuner
+from ultramax import upscale
 
 SETTINGS = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "settings.json")
 STATE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "state.json")
@@ -20,6 +21,7 @@ LOCKOUT = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "lockout.json")
 GUARDIAN = os.path.join(decky.DECKY_PLUGIN_DIR, "py_modules", "ultramax", "guardian.py")
 CRASH_DIR = os.path.join(decky.DECKY_PLUGIN_LOG_DIR, "crash")
 CLEAN_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}  # no PyInstaller LD_LIBRARY_PATH
+UPSCALE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "upscale.json")
 
 DEFAULTS = {
     "enabled": False,       # master switch, off until the user turns it on
@@ -78,6 +80,9 @@ class Plugin:
         self.health = read_health()
         self.guard.update(self.health, time.monotonic())  # judge temps before tuning anything
         self.safety_task = asyncio.get_event_loop().create_task(self._safety_loop())
+        self.upscale = upscale.UpscaleStore(UPSCALE)
+        self.recorder = upscale.SessionRecorder(self.upscale, self.fps, self.metrics, lambda: self.app_id, decky.logger)
+        self.recorder.start()
         # Start stock until the frontend reports which game (if any) is running.
         await self._apply()
         decky.logger.info("UltraMax loaded")
@@ -86,6 +91,7 @@ class Plugin:
         # Leave the Deck at stock whenever the plugin isn't running.
         self.safety_task.cancel()
         await self.auto.stop()
+        await self.recorder.stop()
         self.tuner.revert_all()
         self._stop_guardian()
         decky.logger.info("UltraMax unloaded, tweaks reverted")
@@ -266,6 +272,8 @@ class Plugin:
     async def revert_now(self):
         self.settings["enabled"] = False
         self._save()
+        self.upscale.data["enabled"] = False  # frontend then restores Steam's per-game settings
+        self.upscale.save()
         await self._apply()
         return await self.get_state()
 
@@ -311,6 +319,101 @@ class Plugin:
 
     async def log_frontend_error(self, where: str, message: str):
         crashlog.event("error", f"UI error in {where}: {message}")
+        return True
+
+
+    # ------------------------------------------------------------ upscaler API
+    # Steam settings (game resolution, scaling filter, half-rate shading) can
+    # only be changed from the frontend through SteamClient, so the backend
+    # hands out a plan, the frontend applies it and reports back.
+
+    @crashlog.guarded("get_upscaler")
+    async def get_upscaler(self):
+        up = self.upscale
+        app = self.app_id
+        g = up.game(app, self.app_name) if app else None
+        preset = up.preset_for(app) if app else None
+        return {
+            "enabled": up.data["enabled"],
+            "default_mode": up.data["default_mode"],
+            "default_target": up.data["default_target"],
+            "modes": [{"id": k, "label": upscale.MODE_LABELS[k]} for k in upscale.MODES],
+            "targets": upscale.TARGETS,
+            "presets": {
+                k: {**v, "pixels": round(upscale.pixel_ratio(v["res"][0]), 2), "est": upscale.estimate_gain(v["res"][0])}
+                for k, v in upscale.PRESETS.items()
+            },
+            "app_id": app,
+            "game": None if not g else {
+                "mode": g["mode"],
+                "target": g["target"],
+                "half_rate": g["half_rate"],
+                "active_mode": up.mode_for(app),
+                "preset": preset,
+                "applied_res": g.get("applied_res"),
+                "apply_error": g.get("apply_error", ""),
+                "last_auto": g.get("last_auto", ""),
+                "measured": up.measured(app),
+            },
+            "live": upscale.live_scaler(),
+            "sharp_user_override": self.recorder.sharp_user_override,
+            "framegen": upscale.framegen_status(),
+        }
+
+    @crashlog.guarded("set_upscaler_enabled")
+    async def set_upscaler_enabled(self, enabled: bool):
+        self.upscale.data["enabled"] = bool(enabled)
+        self.upscale.save()
+        return await self.get_upscaler()
+
+    @crashlog.guarded("set_upscaler_default")
+    async def set_upscaler_default(self, mode: str, target: int):
+        if mode in upscale.MODES and mode != "off":
+            self.upscale.data["default_mode"] = mode
+        if int(target or 0) in upscale.TARGETS:
+            self.upscale.data["default_target"] = int(target)
+        self.upscale.save()
+        return await self.get_upscaler()
+
+    @crashlog.guarded("set_upscaler_game")
+    async def set_upscaler_game(self, mode: str, target: int, half_rate: bool):
+        if self.app_id:
+            g = self.upscale.game(self.app_id, self.app_name)
+            if mode in upscale.MODES or mode == "default":
+                g["mode"] = mode
+            g["target"] = int(target) if int(target or 0) in upscale.TARGETS else None
+            g["half_rate"] = bool(half_rate)
+            self.upscale.save()
+        return await self.get_upscaler()
+
+    @crashlog.guarded("upscaler_restore_list")
+    async def upscaler_restore_list(self):
+        """Games whose Steam settings UltraMax changed and should now put back."""
+        return [int(a) for a, g in self.upscale.data["games"].items()
+                if g.get("originals") and self.upscale.plan(int(a)).get("action") == "restore"]
+
+    @crashlog.guarded("upscaler_plan")
+    async def upscaler_plan(self, app_id: int):
+        return self.upscale.plan(int(app_id or 0))
+
+    @crashlog.guarded("upscaler_applied")
+    async def upscaler_applied(self, app_id: int, report: dict):
+        app_id = int(app_id or 0)
+        if not app_id:
+            return False
+        self.upscale.record_applied(app_id, report or {})
+        plan = self.upscale.plan(app_id)
+        if app_id != self.app_id:
+            return True  # game not running: nothing live to refine
+        if plan.get("action") == "apply" and not report.get("error"):
+            # Let Steam push its coarse sharpness to gamescope, then refine it.
+            await asyncio.sleep(1.0)
+            live = upscale.live_scaler() or {}
+            steam_val = live.get("sharpness")
+            if upscale.apply_exact_sharpness(plan["gs_sharp"]):
+                self.recorder.keep_sharpness(plan["gs_sharp"], steam_val)
+        else:
+            self.recorder.keep_sharpness(None, None)
         return True
 
 

@@ -13,6 +13,8 @@ import {
 import { addEventListener, callable, definePlugin, removeEventListener, routerHook, toaster } from "@decky/api";
 import { Component, Fragment, ReactNode, useEffect, useState } from "react";
 import { FaBolt } from "react-icons/fa";
+import { UpscalerPanel, restoreAllUpscaler, syncUpscaler } from "./upscaler";
+import { watchPerfState } from "./steamperf";
 
 declare const SteamClient: any;
 
@@ -164,9 +166,18 @@ function currentApp(): { id: number; name: string } {
   return { id: Number(app.appid) || 0, name: app.display_name || "" };
 }
 
+let lastAppId = 0;
+
 async function reportRunningApp() {
   const a = currentApp();
   await setRunningApp(a.id, a.name);
+  // Bring Steam's upscaler settings in line for the game that started, and
+  // for the one that just exited (its Target-FPS step lands at exit, so the
+  // next launch picks up the new render resolution).
+  const exited = lastAppId && lastAppId !== a.id ? lastAppId : 0;
+  lastAppId = a.id;
+  if (a.id) await syncUpscaler(a.id);
+  if (exited) setTimeout(() => syncUpscaler(exited), 2500);
 }
 
 // ---------------------------------------------------------------- formatting
@@ -330,7 +341,7 @@ function Content() {
           </PanelSectionRow>
         )}
         <PanelSectionRow>
-          <ButtonItem layout="below" onClick={() => update(revertNow())}>
+          <ButtonItem layout="below" onClick={() => update(revertNow().then(async (x) => (await restoreAllUpscaler(), x)))}>
             Revert everything to stock
           </ButtonItem>
         </PanelSectionRow>
@@ -346,6 +357,8 @@ function Content() {
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
+
+      <UpscalerPanel appId={st.app_id} />
 
       <PanelSection title="Live stats">
         <PanelSectionRow>
@@ -424,6 +437,7 @@ export default definePlugin(() => {
   // Track game start/stop even while the menu is closed, so per-game
   // profiles apply on launch and the Deck goes back to stock on exit.
   let reg: any = null;
+  const unwatchPerf = watchPerfState();
   try {
     reg = SteamClient.GameSessions.RegisterForAppLifetimeNotifications(() => {
       setTimeout(reportRunningApp, 1500);
@@ -458,6 +472,7 @@ export default definePlugin(() => {
       reg?.unregister?.();
       removeEventListener("ultramax_safety", safetyListener);
       routerHook.removeRoute(LOGS_ROUTE);
+      unwatchPerf();
     },
   };
 });
