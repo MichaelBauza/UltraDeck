@@ -6,6 +6,7 @@ import time
 
 import decky  # provided by Decky Loader
 
+from ultramax import crashlog
 from ultramax.adaptive import AutoController
 from ultramax.gamescope_fps import FpsMonitor
 from ultramax.metrics import Metrics
@@ -17,6 +18,7 @@ STATE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "state.json")
 HEARTBEAT = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "heartbeat")
 LOCKOUT = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "lockout.json")
 GUARDIAN = os.path.join(decky.DECKY_PLUGIN_DIR, "py_modules", "ultramax", "guardian.py")
+CRASH_DIR = os.path.join(decky.DECKY_PLUGIN_LOG_DIR, "crash")
 CLEAN_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}  # no PyInstaller LD_LIBRARY_PATH
 
 DEFAULTS = {
@@ -39,6 +41,27 @@ def _load_settings():
 
 class Plugin:
     async def _main(self):
+        crashlog.init(CRASH_DIR, context=self._snapshot, attach_to=decky.logger)
+        crashlog.install_asyncio_handler(asyncio.get_event_loop())
+        try:
+            await self._start()
+        except Exception:
+            crashlog.crash("plugin startup")
+            raise
+
+    def _snapshot(self):
+        snap = {"settings": getattr(self, "settings", None), "active_mode": getattr(self, "active_mode", None),
+                "app_id": getattr(self, "app_id", None)}
+        try:
+            snap["applied_tweaks"] = self.tuner.applied()
+            snap["safety"] = self._safety_status()
+            snap["auto"] = self.auto.status()
+            snap["hardware"] = self.metrics.read()
+        except Exception as e:  # noqa: BLE001
+            snap["partial"] = repr(e)
+        return snap
+
+    async def _start(self):
         self.settings = _load_settings()
         self.tuner = Tuner(STATE)
         self.metrics = Metrics()
@@ -108,7 +131,7 @@ class Plugin:
         subprocess.run(["/usr/bin/systemctl", "stop", "ultramax-guardian"], env=CLEAN_ENV, capture_output=True)
         r = subprocess.run(
             ["/usr/bin/systemd-run", "--unit=ultramax-guardian", "--collect", "--quiet",
-             "/usr/bin/python3", "-I", GUARDIAN, "--state", STATE, "--heartbeat", HEARTBEAT, "--lockout", LOCKOUT],
+             "/usr/bin/python3", "-I", GUARDIAN, "--state", STATE, "--heartbeat", HEARTBEAT, "--lockout", LOCKOUT, "--log", os.path.join(CRASH_DIR, "guardian.log")],
             env=CLEAN_ENV, capture_output=True, text=True,
         )
         self.guardian_ok = r.returncode == 0
@@ -149,12 +172,13 @@ class Plugin:
                     if was != self.guardian_ok:
                         await self._apply()
                 if after != before:
-                    decky.logger.warning(f"thermal guard {before} -> {after}: {self.guard.reason}")
+                    decky.logger.warning(f"thermal guard {before} -> {after}: {self.guard.reason or 'normal'}")
                     await self._apply()
                     await decky.emit("ultramax_safety", after, self.guard.reason)
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001
+                crashlog.crash("safety loop (reverted to stock)")
                 decky.logger.error(f"safety loop error: {e}; reverting to stock")
                 await self.auto.stop()
                 self.tuner.revert_all()
@@ -173,6 +197,7 @@ class Plugin:
 
     # ------------------------------------------------------------ API
 
+    @crashlog.guarded("get_state")
     async def get_state(self):
         prof = self.settings["profiles"].get(str(self.app_id), {})
         return {
@@ -201,12 +226,14 @@ class Plugin:
             "bat_c": self.health.get("bat_c"),
         }
 
+    @crashlog.guarded("set_enabled")
     async def set_enabled(self, enabled: bool):
         self.settings["enabled"] = bool(enabled)
         self._save()
         await self._apply()
         return await self.get_state()
 
+    @crashlog.guarded("set_default_mode")
     async def set_default_mode(self, mode: str):
         if mode in PRESETS:
             self.settings["default_mode"] = mode
@@ -214,6 +241,7 @@ class Plugin:
             await self._apply()
         return await self.get_state()
 
+    @crashlog.guarded("set_game_mode")
     async def set_game_mode(self, mode: str):
         if self.app_id and (mode in PRESETS or mode == "default"):
             key = str(self.app_id)
@@ -225,6 +253,7 @@ class Plugin:
             await self._apply()
         return await self.get_state()
 
+    @crashlog.guarded("set_running_app")
     async def set_running_app(self, app_id: int, name: str):
         app_id = int(app_id or 0)
         if app_id != self.app_id:
@@ -233,12 +262,14 @@ class Plugin:
             await self._apply()
         return True
 
+    @crashlog.guarded("revert_now")
     async def revert_now(self):
         self.settings["enabled"] = False
         self._save()
         await self._apply()
         return await self.get_state()
 
+    @crashlog.guarded("get_metrics")
     async def get_metrics(self):
         if self.app_id:
             self.fps.touch(self.app_id)
@@ -249,3 +280,48 @@ class Plugin:
         m["auto"] = self.auto.status() if self.active_mode == "auto" else None
         m["safety"] = self._safety_status()
         return m
+
+    # ------------------------------------------------------------ logs
+
+    async def get_logs(self):
+        return {"folder": crashlog.folder(), "files": crashlog.list_files(), "desktop": _desktop_session()}
+
+    async def read_log(self, name: str):
+        return crashlog.read_file(name)
+
+    async def clear_logs(self):
+        crashlog.clear()
+        crashlog.event("info", "logs cleared from the UI")
+        return crashlog.list_files()
+
+    async def open_log_folder(self):
+        """Desktop Mode only: open the folder in the file manager as the deck user."""
+        if not _desktop_session():
+            return False
+        uid = 1000
+        env = dict(CLEAN_ENV, XDG_RUNTIME_DIR=f"/run/user/{uid}", DISPLAY=":0", WAYLAND_DISPLAY="wayland-0",
+                   DBUS_SESSION_BUS_ADDRESS=f"unix:path=/run/user/{uid}/bus", HOME=decky.DECKY_USER_HOME)
+        try:
+            subprocess.Popen(["/usr/bin/sudo", "-u", decky.DECKY_USER, "--preserve-env", "/usr/bin/xdg-open", CRASH_DIR],
+                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+        except OSError as e:
+            crashlog.event("warning", f"could not open log folder: {e}")
+            return False
+
+    async def log_frontend_error(self, where: str, message: str):
+        crashlog.event("error", f"UI error in {where}: {message}")
+        return True
+
+
+def _desktop_session():
+    """True when KDE Desktop Mode is running (Gaming Mode has no file manager)."""
+    for pid in os.listdir("/proc"):
+        if pid.isdigit():
+            try:
+                with open(f"/proc/{pid}/comm") as f:
+                    if f.read().strip() in ("plasmashell", "kwin_wayland", "kwin_x11"):
+                        return True
+            except OSError:
+                pass
+    return False

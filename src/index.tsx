@@ -1,15 +1,17 @@
 import {
   ButtonItem,
+  DialogButton,
   DropdownItem,
   Focusable,
+  Navigation,
   PanelSection,
   PanelSectionRow,
   Router,
   ToggleField,
   staticClasses,
 } from "@decky/ui";
-import { addEventListener, callable, definePlugin, removeEventListener, toaster } from "@decky/api";
-import { Fragment, useEffect, useState } from "react";
+import { addEventListener, callable, definePlugin, removeEventListener, routerHook, toaster } from "@decky/api";
+import { Component, Fragment, ReactNode, useEffect, useState } from "react";
 import { FaBolt } from "react-icons/fa";
 
 declare const SteamClient: any;
@@ -36,6 +38,125 @@ const setGameMode = callable<[string], State>("set_game_mode");
 const setRunningApp = callable<[number, string], boolean>("set_running_app");
 const revertNow = callable<[], State>("revert_now");
 const getMetrics = callable<[], Metrics>("get_metrics");
+type LogFile = { name: string; size: number; mtime: number };
+type LogList = { folder: string; files: LogFile[]; desktop: boolean };
+const getLogs = callable<[], LogList>("get_logs");
+const readLog = callable<[string], { name: string; text: string; truncated: boolean }>("read_log");
+const clearLogs = callable<[], LogFile[]>("clear_logs");
+const openLogFolder = callable<[], boolean>("open_log_folder");
+const logFrontendError = callable<[string, string], boolean>("log_frontend_error");
+
+const LOGS_ROUTE = "/ultramax-logs";
+
+class ErrorBoundary extends Component<{ where: string; children: ReactNode }, { err: string | null }> {
+  state = { err: null as string | null };
+  static getDerivedStateFromError(e: any) {
+    return { err: String(e?.message ?? e) };
+  }
+  componentDidCatch(e: any, info: any) {
+    logFrontendError(this.props.where, `${e?.stack ?? e}\n${info?.componentStack ?? ""}`).catch(() => {});
+  }
+  render() {
+    if (this.state.err)
+      return (
+        <div style={{ padding: 12, color: "#ff6b6b", fontSize: 12 }}>
+          UltraMax hit an error in the {this.props.where} and saved it to the error log. Tuning is unaffected.
+          <br />
+          {this.state.err}
+        </div>
+      );
+    return this.props.children;
+  }
+}
+
+function fmtSize(n: number) {
+  return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+}
+
+function LogsPage() {
+  const [list, setList] = useState<LogList | null>(null);
+  const [sel, setSel] = useState<string>("errors.log");
+  const [text, setText] = useState<string>("");
+  const [truncated, setTruncated] = useState(false);
+
+  const refresh = async () => {
+    const l = await getLogs();
+    setList(l);
+    const name = l.files.find((x) => x.name === sel) ? sel : l.files[0]?.name;
+    if (name) {
+      const r = await readLog(name);
+      setSel(name);
+      setText(r.text || "(empty: no errors logged)");
+      setTruncated(r.truncated);
+    } else {
+      setText("(no log files yet)");
+    }
+  };
+  useEffect(() => {
+    refresh();
+  }, []);
+
+  const open = async (name: string) => {
+    setSel(name);
+    const r = await readLog(name);
+    setText(r.text || "(empty: no errors logged)");
+    setTruncated(r.truncated);
+  };
+
+  return (
+    <div style={{ marginTop: 40, padding: "12px 16px", height: "calc(100% - 60px)", display: "flex", flexDirection: "column", color: "white" }}>
+      <div style={{ fontSize: 22, fontWeight: 600 }}>UltraMax error &amp; crash logs</div>
+      <div style={{ fontSize: 12, color: "#8b929a", margin: "4px 0 8px" }}>
+        Folder: {list?.folder ?? "…"}
+        {list && !list.desktop ? "  (to browse it as files, open this folder in Dolphin in Desktop Mode, or use the UltraMax Logs icon on the desktop)" : ""}
+      </div>
+      <Focusable style={{ display: "flex", gap: 8, marginBottom: 8 }} flow-children="horizontal">
+        <DialogButton style={{ width: 140, minWidth: 0 }} onClick={refresh}>Refresh</DialogButton>
+        <DialogButton
+          style={{ width: 140, minWidth: 0 }}
+          onClick={async () => {
+            await clearLogs();
+            refresh();
+          }}
+        >
+          Clear logs
+        </DialogButton>
+        {list?.desktop ? (
+          <DialogButton style={{ width: 180, minWidth: 0 }} onClick={() => openLogFolder()}>
+            Open folder
+          </DialogButton>
+        ) : null}
+      </Focusable>
+      <div style={{ display: "flex", gap: 12, flex: 1, minHeight: 0 }}>
+        <Focusable style={{ width: 300, overflowY: "auto" }} flow-children="vertical">
+          {(list?.files ?? []).map((f) => (
+            <Focusable
+              key={f.name}
+              onActivate={() => open(f.name)}
+              onClick={() => open(f.name)}
+              style={{
+                padding: "6px 8px",
+                marginBottom: 4,
+                borderRadius: 4,
+                background: f.name === sel ? "#3d4450" : "#23262e",
+                fontSize: 13,
+              }}
+            >
+              <div style={{ color: f.name.startsWith("crash-") ? "#ffb84d" : "white" }}>{f.name}</div>
+              <div style={{ fontSize: 11, color: "#8b929a" }}>
+                {new Date(f.mtime * 1000).toLocaleString()} · {fmtSize(f.size)}
+              </div>
+            </Focusable>
+          ))}
+        </Focusable>
+        <Focusable style={{ flex: 1, overflowY: "auto", background: "#0e141b", borderRadius: 4, padding: 8 }} onActivate={() => {}}>
+          {truncated ? <div style={{ color: "#ffb84d", fontSize: 11 }}>Showing the last 200 KB of this file.</div> : null}
+          <pre style={{ margin: 0, fontSize: 11, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{text}</pre>
+        </Focusable>
+      </div>
+    </div>
+  );
+}
 
 function currentApp(): { id: number; name: string } {
   const app = (Router as any).MainRunningApp;
@@ -213,6 +334,17 @@ function Content() {
             Revert everything to stock
           </ButtonItem>
         </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            onClick={() => {
+              Navigation.CloseSideMenus();
+              Navigation.Navigate(LOGS_ROUTE);
+            }}
+          >
+            Open error &amp; crash logs
+          </ButtonItem>
+        </PanelSectionRow>
       </PanelSection>
 
       <PanelSection title="Live stats">
@@ -301,6 +433,12 @@ export default definePlugin(() => {
   }
   reportRunningApp();
 
+  routerHook.addRoute(LOGS_ROUTE, () => (
+    <ErrorBoundary where="log viewer">
+      <LogsPage />
+    </ErrorBoundary>
+  ));
+
   const safetyListener = addEventListener<[string, string]>("ultramax_safety", (level, reason) => {
     const title =
       level === "lockout" ? "UltraMax: back to stock" : level === "soft" ? "UltraMax: easing off" : "UltraMax: cooled down";
@@ -310,11 +448,16 @@ export default definePlugin(() => {
   return {
     name: "UltraMax",
     titleView: <div className={staticClasses.Title}>UltraMax</div>,
-    content: <Content />,
+    content: (
+      <ErrorBoundary where="Quick Access panel">
+        <Content />
+      </ErrorBoundary>
+    ),
     icon: <FaBolt />,
     onDismount() {
       reg?.unregister?.();
       removeEventListener("ultramax_safety", safetyListener);
+      routerHook.removeRoute(LOGS_ROUTE);
     },
   };
 });

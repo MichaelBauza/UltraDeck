@@ -18,6 +18,7 @@ if (api._version != API_VERSION) {
 const callable = api.callable;
 const addEventListener = api.addEventListener;
 const removeEventListener = api.removeEventListener;
+const routerHook = api.routerHook;
 const toaster = api.toaster;
 const definePlugin = (fn) => {
     return (...args) => {
@@ -92,6 +93,71 @@ const setGameMode = callable("set_game_mode");
 const setRunningApp = callable("set_running_app");
 const revertNow = callable("revert_now");
 const getMetrics = callable("get_metrics");
+const getLogs = callable("get_logs");
+const readLog = callable("read_log");
+const clearLogs = callable("clear_logs");
+const openLogFolder = callable("open_log_folder");
+const logFrontendError = callable("log_frontend_error");
+const LOGS_ROUTE = "/ultramax-logs";
+class ErrorBoundary extends SP_REACT.Component {
+    constructor() {
+        super(...arguments);
+        this.state = { err: null };
+    }
+    static getDerivedStateFromError(e) {
+        return { err: String(e?.message ?? e) };
+    }
+    componentDidCatch(e, info) {
+        logFrontendError(this.props.where, `${e?.stack ?? e}\n${info?.componentStack ?? ""}`).catch(() => { });
+    }
+    render() {
+        if (this.state.err)
+            return (SP_JSX.jsxs("div", { style: { padding: 12, color: "#ff6b6b", fontSize: 12 }, children: ["UltraMax hit an error in the ", this.props.where, " and saved it to the error log. Tuning is unaffected.", SP_JSX.jsx("br", {}), this.state.err] }));
+        return this.props.children;
+    }
+}
+function fmtSize(n) {
+    return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+}
+function LogsPage() {
+    const [list, setList] = SP_REACT.useState(null);
+    const [sel, setSel] = SP_REACT.useState("errors.log");
+    const [text, setText] = SP_REACT.useState("");
+    const [truncated, setTruncated] = SP_REACT.useState(false);
+    const refresh = async () => {
+        const l = await getLogs();
+        setList(l);
+        const name = l.files.find((x) => x.name === sel) ? sel : l.files[0]?.name;
+        if (name) {
+            const r = await readLog(name);
+            setSel(name);
+            setText(r.text || "(empty: no errors logged)");
+            setTruncated(r.truncated);
+        }
+        else {
+            setText("(no log files yet)");
+        }
+    };
+    SP_REACT.useEffect(() => {
+        refresh();
+    }, []);
+    const open = async (name) => {
+        setSel(name);
+        const r = await readLog(name);
+        setText(r.text || "(empty: no errors logged)");
+        setTruncated(r.truncated);
+    };
+    return (SP_JSX.jsxs("div", { style: { marginTop: 40, padding: "12px 16px", height: "calc(100% - 60px)", display: "flex", flexDirection: "column", color: "white" }, children: [SP_JSX.jsx("div", { style: { fontSize: 22, fontWeight: 600 }, children: "UltraMax error & crash logs" }), SP_JSX.jsxs("div", { style: { fontSize: 12, color: "#8b929a", margin: "4px 0 8px" }, children: ["Folder: ", list?.folder ?? "…", list && !list.desktop ? "  (to browse it as files, open this folder in Dolphin in Desktop Mode, or use the UltraMax Logs icon on the desktop)" : ""] }), SP_JSX.jsxs(DFL.Focusable, { style: { display: "flex", gap: 8, marginBottom: 8 }, "flow-children": "horizontal", children: [SP_JSX.jsx(DFL.DialogButton, { style: { width: 140, minWidth: 0 }, onClick: refresh, children: "Refresh" }), SP_JSX.jsx(DFL.DialogButton, { style: { width: 140, minWidth: 0 }, onClick: async () => {
+                            await clearLogs();
+                            refresh();
+                        }, children: "Clear logs" }), list?.desktop ? (SP_JSX.jsx(DFL.DialogButton, { style: { width: 180, minWidth: 0 }, onClick: () => openLogFolder(), children: "Open folder" })) : null] }), SP_JSX.jsxs("div", { style: { display: "flex", gap: 12, flex: 1, minHeight: 0 }, children: [SP_JSX.jsx(DFL.Focusable, { style: { width: 300, overflowY: "auto" }, "flow-children": "vertical", children: (list?.files ?? []).map((f) => (SP_JSX.jsxs(DFL.Focusable, { onActivate: () => open(f.name), onClick: () => open(f.name), style: {
+                                padding: "6px 8px",
+                                marginBottom: 4,
+                                borderRadius: 4,
+                                background: f.name === sel ? "#3d4450" : "#23262e",
+                                fontSize: 13,
+                            }, children: [SP_JSX.jsx("div", { style: { color: f.name.startsWith("crash-") ? "#ffb84d" : "white" }, children: f.name }), SP_JSX.jsxs("div", { style: { fontSize: 11, color: "#8b929a" }, children: [new Date(f.mtime * 1000).toLocaleString(), " \u00B7 ", fmtSize(f.size)] })] }, f.name))) }), SP_JSX.jsxs(DFL.Focusable, { style: { flex: 1, overflowY: "auto", background: "#0e141b", borderRadius: 4, padding: 8 }, onActivate: () => { }, children: [truncated ? SP_JSX.jsx("div", { style: { color: "#ffb84d", fontSize: 11 }, children: "Showing the last 200 KB of this file." }) : null, SP_JSX.jsx("pre", { style: { margin: 0, fontSize: 11, whiteSpace: "pre-wrap", wordBreak: "break-word" }, children: text })] })] })] }));
+}
 function currentApp() {
     const app = DFL.Router.MainRunningApp;
     if (!app)
@@ -173,7 +239,10 @@ function Content() {
                                         ["Game is", m.auto.bound],
                                         ["CPU cap", `${m.auto.cpu_cap_mhz} / ${m.auto.cpu_max_mhz} MHz`],
                                         ["GPU pinned", m.auto.gpu_pinned ? "yes (stock max)" : "no (auto)"],
-                                    ] }), SP_JSX.jsx("div", { style: { fontSize: 11, color: "#8b929a", marginTop: 3 }, children: m.auto.last_action })] }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => setShowTweaks(!showTweaks), children: showTweaks ? "Hide tweak details" : "Show tweak details" }) }), showTweaks && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Focusable, { style: { fontSize: 12 }, children: st.tweaks.map((t) => (SP_JSX.jsxs("div", { style: { marginBottom: 6 }, children: [SP_JSX.jsxs("div", { style: { color: t.applied ? "#59bf40" : t.available ? "white" : "#8b929a" }, children: [t.applied ? "● " : "○ ", t.label, " ", t.detail && `(${t.detail})`, " ", !t.available && "(not supported here)"] }), SP_JSX.jsx("div", { style: { color: "#8b929a" }, children: t.desc })] }, t.id))) }) })), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => update(revertNow()), children: "Revert everything to stock" }) })] }), SP_JSX.jsx(DFL.PanelSection, { title: "Live stats", children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Focusable, { style: { width: "100%" }, children: m ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(Sub, { title: "Frame rate" }), SP_JSX.jsx(StatGrid, { rows: st.app_id
+                                    ] }), SP_JSX.jsx("div", { style: { fontSize: 11, color: "#8b929a", marginTop: 3 }, children: m.auto.last_action })] }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => setShowTweaks(!showTweaks), children: showTweaks ? "Hide tweak details" : "Show tweak details" }) }), showTweaks && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Focusable, { style: { fontSize: 12 }, children: st.tweaks.map((t) => (SP_JSX.jsxs("div", { style: { marginBottom: 6 }, children: [SP_JSX.jsxs("div", { style: { color: t.applied ? "#59bf40" : t.available ? "white" : "#8b929a" }, children: [t.applied ? "● " : "○ ", t.label, " ", t.detail && `(${t.detail})`, " ", !t.available && "(not supported here)"] }), SP_JSX.jsx("div", { style: { color: "#8b929a" }, children: t.desc })] }, t.id))) }) })), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => update(revertNow()), children: "Revert everything to stock" }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => {
+                                DFL.Navigation.CloseSideMenus();
+                                DFL.Navigation.Navigate(LOGS_ROUTE);
+                            }, children: "Open error & crash logs" }) })] }), SP_JSX.jsx(DFL.PanelSection, { title: "Live stats", children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Focusable, { style: { width: "100%" }, children: m ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(Sub, { title: "Frame rate" }), SP_JSX.jsx(StatGrid, { rows: st.app_id
                                         ? m.fps_available === false
                                             ? [["FPS", "unavailable"]]
                                             : [
@@ -219,6 +288,7 @@ var index = definePlugin(() => {
         console.error("UltraMax: could not register app lifetime notifications", e);
     }
     reportRunningApp();
+    routerHook.addRoute(LOGS_ROUTE, () => (SP_JSX.jsx(ErrorBoundary, { where: "log viewer", children: SP_JSX.jsx(LogsPage, {}) })));
     const safetyListener = addEventListener("ultramax_safety", (level, reason) => {
         const title = level === "lockout" ? "UltraMax: back to stock" : level === "soft" ? "UltraMax: easing off" : "UltraMax: cooled down";
         toaster.toast({ title, body: reason || "Normal tuning resumed." });
@@ -226,11 +296,12 @@ var index = definePlugin(() => {
     return {
         name: "UltraMax",
         titleView: SP_JSX.jsx("div", { className: DFL.staticClasses.Title, children: "UltraMax" }),
-        content: SP_JSX.jsx(Content, {}),
+        content: (SP_JSX.jsx(ErrorBoundary, { where: "Quick Access panel", children: SP_JSX.jsx(Content, {}) })),
         icon: SP_JSX.jsx(FaBolt, {}),
         onDismount() {
             reg?.unregister?.();
             removeEventListener("ultramax_safety", safetyListener);
+            routerHook.removeRoute(LOGS_ROUTE);
         },
     };
 });

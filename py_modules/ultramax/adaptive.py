@@ -39,6 +39,7 @@ import glob
 import os
 import time
 
+from . import crashlog
 from .tuning import CpuCapTweak, _read, find_gpu_device
 
 STEP_KHZ = 200_000
@@ -240,6 +241,7 @@ class AutoController:
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
+            crashlog.crash("Auto controller (reverted CPU cap and GPU pin to stock)")
             if self.log:
                 self.log.error(f"auto controller crashed: {e}")
             self.tuner.set_tweak("cpucap", False)

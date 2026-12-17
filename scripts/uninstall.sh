@@ -13,5 +13,6 @@ fi
 sudo systemctl stop ultramax-guardian 2>/dev/null || true
 echo "Removing plugin files..."
 sudo rm -rf "$DEST" "$SETTINGS" "$HOME/homebrew/logs/UltraMax" "$HOME/homebrew/data/UltraMax"
+rm -f "$HOME/Desktop/UltraMax Logs.desktop"
 sudo systemctl restart plugin_loader
 echo "UltraMax removed. A reboot also guarantees everything is at stock."

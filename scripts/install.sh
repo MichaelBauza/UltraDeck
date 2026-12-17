@@ -44,6 +44,19 @@ sudo cp -r "$src/plugin.json" "$src/package.json" "$src/main.py" "$src/py_module
 sudo install -m 0755 "$src/scripts/uninstall.sh" "$DEST/uninstall.sh"
 sudo install -m 0755 "$src/scripts/ultramax" "$DEST/ultramax"
 
+# Desktop Mode shortcut that opens the error & crash log folder in Dolphin.
+if [ -d "$HOME/Desktop" ]; then
+  cat > "$HOME/Desktop/UltraMax Logs.desktop" <<DESK
+[Desktop Entry]
+Type=Link
+Name=UltraMax Logs
+Comment=UltraMax error and crash logs
+Icon=folder-documents
+URL=file://$HOME/homebrew/logs/UltraMax/crash
+DESK
+  chmod +x "$HOME/Desktop/UltraMax Logs.desktop"
+fi
+
 echo "Restarting Decky Loader..."
 sudo systemctl restart plugin_loader
 echo "Done. In Gaming Mode press ... (Quick Access) > Decky (plug icon) > UltraMax."

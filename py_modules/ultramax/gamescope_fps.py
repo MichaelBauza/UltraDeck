@@ -217,6 +217,8 @@ class FpsMonitor:
         except Exception as e:  # noqa: BLE001
             self.available = False
             self.error = f"FPS reader error: {e}"
+            from . import crashlog
+            crashlog.crash("FPS reader (gamescope)")
             if self.log:
                 self.log.warning(self.error)
         finally:

@@ -164,6 +164,33 @@ For bigger gains, combine with Steam's built-in options: a lower resolution plus
 FPS comes from gamescope's per-app frame statistics, which need Gaming Mode on a recent SteamOS (3.7+).
 On older builds the FPS row shows "unavailable" and everything else still works.
 
+## Error and crash logs
+
+UltraMax records every warning, error, safety intervention and crash in one folder:
+`~/homebrew/logs/UltraMax/crash/`
+
+- `errors.log`: one timestamped line per warning, error or safety event.
+- `crash-<date>-<time>.txt`: a full report for each crash, with the error trace, your UltraMax settings and a
+  hardware snapshot (temperatures, clocks, power).
+- `guardian.log`: everything the independent safety guardian did.
+
+**In Gaming Mode:** open UltraMax in the Quick Access menu and press **Open error & crash logs**. A full-screen
+viewer lists the files (newest first, crash reports in orange). Select one to read it. You can also refresh or
+clear the logs there.
+
+**In Desktop Mode:** double-click the **UltraMax Logs** icon the installer put on your desktop. It opens the
+folder in Dolphin.
+
+If something goes wrong, sending the newest `crash-*.txt` file (plus `errors.log`) is the fastest way to get it
+fixed.
+
+## Works in Gaming Mode
+
+UltraMax is built for Gaming Mode: the panel, per-game profiles, Auto mode, the FPS counter (which reads from
+Gaming Mode's compositor), the safety layers and the log viewer all run there. The tuning and the guardian
+keep running in the background with the menu closed. Desktop Mode is only needed for installing, uninstalling
+and browsing the log folder as files.
+
 ## Uninstall
 
 In Konsole:

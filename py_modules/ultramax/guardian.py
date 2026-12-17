@@ -29,8 +29,18 @@ APU_EMERGENCY_C = 95.0
 BAT_EMERGENCY_C = 47.0
 
 
+LOG_FILE = None
+
+
 def log(msg):
     print(f"ultramax-guardian: {msg}", flush=True)  # goes to the journal
+    if LOG_FILE:
+        try:
+            with open(LOG_FILE, "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+            os.chmod(LOG_FILE, 0o644)
+        except OSError:
+            pass
 
 
 def main():
@@ -38,7 +48,10 @@ def main():
     ap.add_argument("--state", required=True)
     ap.add_argument("--heartbeat", required=True)
     ap.add_argument("--lockout", required=True)
+    ap.add_argument("--log", default=None)
     a = ap.parse_args()
+    global LOG_FILE
+    LOG_FILE = a.log
     log("started")
     while True:
         time.sleep(2)
@@ -72,4 +85,9 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception:  # noqa: BLE001
+        import traceback
+        log("GUARDIAN CRASHED:\n" + traceback.format_exc())
+        raise
