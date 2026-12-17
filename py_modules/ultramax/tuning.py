@@ -15,6 +15,7 @@ Safety properties
 
 Can be used as a CLI (as root):
     python3 tuning.py status | apply <smooth|max> | revert
+    (the adaptive "auto" mode needs the plugin running; the CLI applies only its static part)
 """
 
 import glob
@@ -251,18 +252,70 @@ class GpuPinTweak:
                 pass
 
 
-TWEAKS = {t.id: t for t in (MEM_TWEAK, CpuPerfTweak(), GpuPinTweak(), WATCHDOG_TWEAK)}
+class CpuCapTweak:
+    """Lowers the CPU's max frequency (never raises it past stock) so the
+    shared 15 W budget goes to the GPU. Driven by the Auto controller."""
+
+    id = "cpucap"
+    label = "Adaptive CPU clock cap"
+    desc = (
+        "Auto mode only: caps CPU clocks when the game is GPU-bound so more of the "
+        "15 W budget reaches the GPU, and lifts the cap when the CPU is the bottleneck."
+    )
+
+    @staticmethod
+    def policies():
+        return sorted(glob.glob("/sys/devices/system/cpu/cpufreq/policy*"))
+
+    @staticmethod
+    def stock_range_khz():
+        pols = CpuCapTweak.policies()
+        if not pols:
+            return None, None
+        lo = _read(os.path.join(pols[0], "cpuinfo_min_freq"))
+        hi = _read(os.path.join(pols[0], "cpuinfo_max_freq"))
+        return (int(lo) if lo else None), (int(hi) if hi else None)
+
+    def available(self):
+        return bool(self.policies())
+
+    def apply(self, rec):
+        orig = rec.setdefault("originals", {})
+        lo, hi = self.stock_range_khz()
+        target = int(rec.get("target_khz") or hi)
+        target = max(lo or 0, min(hi, target))  # clamp to stock range
+        for pol in self.policies():
+            path = os.path.join(pol, "scaling_max_freq")
+            orig.setdefault(path, _read(path))
+            _write(path, target)
+        rec["target_khz"] = target
+
+    def revert(self, rec):
+        for path, value in (rec.get("originals") or {}).items():
+            if value is not None:
+                try:
+                    _write(path, value)
+                except OSError:
+                    pass
+
+
+TWEAKS = {t.id: t for t in (MEM_TWEAK, CpuPerfTweak(), GpuPinTweak(), WATCHDOG_TWEAK, CpuCapTweak())}
 
 PRESETS = {
     "off": [],
     "smooth": ["mem"],
     "max": ["mem", "cpu", "gpu", "watchdog"],
+    # Auto: static base; the controller adds/removes "gpu" and "cpucap" live.
+    "auto": ["mem", "watchdog"],
 }
+
+DYNAMIC = {"auto": ["gpu", "cpucap"]}
 
 PRESET_LABELS = {
     "off": "Off (stock)",
     "smooth": "Smooth (memory tuning only)",
-    "max": "Max (everything, stock limits)",
+    "max": "Max (everything, fixed)",
+    "auto": "Auto (adaptive, recommended)",
 }
 
 # ---------------------------------------------------------------- engine
@@ -298,8 +351,10 @@ class Tuner:
 
     def set_preset(self, preset):
         want = [t for t in PRESETS.get(preset, []) if TWEAKS[t].available()]
+        # Dynamic tweaks already applied by a controller are left in place.
+        keep = [t for t in DYNAMIC.get(preset, []) if t in self.state["applied"]]
         errors = []
-        for tid in [t for t in self.applied() if t not in want]:
+        for tid in [t for t in self.applied() if t not in want and t not in keep]:
             TWEAKS[tid].revert(self.state["applied"].pop(tid))
             self._save()
         for tid in want:
@@ -316,6 +371,23 @@ class Tuner:
             self._save()
         return errors
 
+    def set_tweak(self, tid, on, **params):
+        """Turn one tweak on/off (or update its parameters) on the fly."""
+        t = TWEAKS[tid]
+        if on:
+            if not t.available():
+                return False
+            rec = self.state["applied"].get(tid, {})
+            rec.update(params)
+            t.apply(rec)
+            self.state["applied"][tid] = rec
+        elif tid in self.state["applied"]:
+            t.revert(self.state["applied"].pop(tid))
+        else:
+            return True
+        self._save()
+        return True
+
     def revert_all(self):
         return self.set_preset("off")
 
@@ -330,7 +402,10 @@ class Tuner:
                     "desc": t.desc,
                     "available": t.available(),
                     "applied": rec is not None,
-                    "detail": (f"{rec.get('pinned_mhz')} MHz" if rec and rec.get("pinned_mhz") else ""),
+                    "detail": (
+                        f"{rec.get('pinned_mhz')} MHz" if rec and rec.get("pinned_mhz")
+                        else f"{int(rec['target_khz']) // 1000} MHz" if rec and rec.get("target_khz") else ""
+                    ),
                 }
             )
         return out

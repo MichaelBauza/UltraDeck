@@ -150,6 +150,21 @@ function Content() {
             />
           </PanelSectionRow>
         ) : null}
+        {m?.auto ? (
+          <PanelSectionRow>
+            <Focusable style={{ width: "100%" }}>
+              <Sub title="Auto controller" />
+              <StatGrid
+                rows={[
+                  ["Game is", m.auto.bound],
+                  ["CPU cap", `${m.auto.cpu_cap_mhz} / ${m.auto.cpu_max_mhz} MHz`],
+                  ["GPU pinned", m.auto.gpu_pinned ? "yes (stock max)" : "no (auto)"],
+                ]}
+              />
+              <div style={{ fontSize: 11, color: "#8b929a", marginTop: 3 }}>{m.auto.last_action}</div>
+            </Focusable>
+          </PanelSectionRow>
+        ) : null}
         <PanelSectionRow>
           <ButtonItem layout="below" onClick={() => setShowTweaks(!showTweaks)}>
             {showTweaks ? "Hide tweak details" : "Show tweak details"}

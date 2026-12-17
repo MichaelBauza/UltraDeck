@@ -4,7 +4,7 @@ A Decky Loader plugin that tunes SteamOS for performance while a game runs, and 
 live stats in the Quick Access menu (the `...` button).
 
 - **One switch** turns it on or off. With nothing running, the Deck stays at stock to save battery.
-- **Modes:** *Smooth* (memory tuning only) or *Max* (everything below). Set a default, and override it per game.
+- **Modes:** *Auto* (adaptive, default), *Max* (everything on, fixed) or *Smooth* (memory tuning only). Set a default, and override it per game.
 - **Live stats:** FPS (1 s average, 1% low, frametime), CPU load/clock/temp/governor, GPU load/clock/temp/VRAM,
   APU power and TDP limits, fan RPM, RAM and swap, battery %, draw and time left.
 - **Fully reversible:** every change is a runtime kernel setting. Turning UltraMax off, uninstalling, or simply
@@ -14,13 +14,33 @@ live stats in the Quick Access menu (the `...` button).
 
 | Tweak | Mode | What it does |
 |---|---|---|
-| Memory tuning | Smooth, Max | `vm.swappiness=1`, transparent hugepages `always`, khugepaged defrag off, `compaction_proactiveness=0`, `page_lock_unfairness=1`, shmem hugepages `advise` |
-| CPU performance governor | Max | `performance` governor / EPP, boost on |
-| GPU pinned at stock max | Max | Holds the GPU at the driver's own maximum (1600 MHz on the OLED) instead of ramping |
-| NMI watchdog off | Max | Removes a periodic kernel interrupt |
+| Memory tuning | All modes | `vm.swappiness=1`, transparent hugepages `always`, khugepaged defrag off, `compaction_proactiveness=0`, `page_lock_unfairness=1`, shmem hugepages `advise` |
+| CPU performance governor | Max only | `performance` governor / EPP, boost on |
+| GPU pinned at stock max | Max, Auto (when GPU-bound) | Holds the GPU at the driver's own maximum (1600 MHz on the OLED) instead of ramping |
+| NMI watchdog off | Max, Auto | Removes a periodic kernel interrupt |
+| Adaptive CPU cap | Auto | Lowers the CPU's max clock when that frees power for the GPU (see above) |
 
 **Not included:** overclocking, raising TDP past 15 W, undervolting, `mitigations=off`. Those go past stock limits
 or survive reboots, and are left out unless you explicitly decide you want them.
+
+## Auto mode: how it squeezes the 15 W budget
+
+The OLED's CPU and GPU share one ~15 W power budget, and that budget, not clock limits, is what usually caps FPS.
+Auto mode runs a live control loop while a game plays:
+
+1. Every 0.25 s it samples GPU busy % and per-core CPU load. Every 2 s it decides whether the game is
+   **GPU-bound** (GPU ≥ 90 % busy), **CPU-bound** (a core ≥ 90 % while the GPU waits) or has **headroom**.
+2. **GPU-bound:** it pins the GPU at its stock max and steps the CPU's clock *cap* down 200 MHz at a time. Every
+   CPU watt saved goes to the GPU, which then clocks higher.
+3. **Every step is verified against real FPS** (read from gamescope). If FPS falls more than 3 % or a core
+   saturates, the step is undone and it waits 30 s before trying again. That hill-climb settles on the lowest
+   CPU clock that costs this game nothing, and it keeps re-checking as scenes change.
+4. **CPU-bound:** it lifts the cap immediately and releases the GPU pin so the CPU gets the power.
+5. **Headroom** (frame-limited, menus): the same lowering cuts power and heat while FPS stays the same.
+
+It never raises anything past stock: the CPU cap only goes *down* from 3.5 GHz (floor 1.4 GHz, or 2.0 GHz if
+FPS can't be read), and the GPU pin is the driver's own stock maximum. The panel shows what it currently thinks
+the game is bound by, the current cap, and its last decision.
 
 ## What to expect (honest version)
 
@@ -28,7 +48,9 @@ The Deck OLED's biggest FPS limit is its fixed 15 W power budget, which no softw
 raises. Realistic results:
 
 - **Stutter / 1% lows:** the most noticeable win, mostly from the memory tuning and the pinned GPU clock.
-- **Average FPS:** typically 0–10% in CPU-heavy or clock-ramp-sensitive games; often ~0% in fully GPU-bound ones.
+- **Average FPS:** *Auto* helps most in GPU-heavy games that hit the 15 W limit, where shifting CPU power to the GPU
+  can add a few to roughly 10%+ depending on the game. CPU-heavy games gain little, because there's no spare budget
+  to shift. These are estimates until measured on a real Deck.
 - **Battery:** *Max* mode draws more power and runs warmer. *Smooth* costs almost nothing.
 - Pinning the GPU overrides Steam's own "Manual GPU clock" slider while active. In a few power-bound games,
   *Max* can be slightly slower than *Smooth* because the CPU takes budget from the GPU; that's what the per-game
