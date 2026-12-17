@@ -10,6 +10,8 @@ live stats in the Quick Access menu (the `...` button).
 - **Fully reversible:** every change is a runtime kernel setting. Turning UltraMax off, uninstalling, or simply
   rebooting puts the Deck back to stock.
 
+> **Decky missing from the side panel?** See [Troubleshooting](#troubleshooting-decky-disappeared-from-the-side-panel).
+
 ## Install (copy and paste)
 
 Everything below runs on the Deck in **Desktop Mode** (hold Power > *Switch to Desktop*), in the **Konsole**
@@ -166,6 +168,36 @@ quality sweep are in [UPSCALER.md](UPSCALER.md).
 
 FPS comes from gamescope's per-app frame statistics, which need Gaming Mode on a recent SteamOS (3.7+).
 On older builds the FPS row shows "unavailable" and everything else still works.
+
+## Troubleshooting: Decky disappeared from the side panel
+
+If the Decky (plug) tab is missing from the Quick Access menu after installing or updating UltraMax, switch
+to **Desktop Mode**, open **Konsole** and run these steps.
+
+**1. Turn UltraMax off and restart Decky.** This moves the plugin aside without deleting it.
+```bash
+sudo mv ~/homebrew/plugins/UltraMax ~/UltraMax-disabled; sudo systemctl stop ultramax-guardian; sudo systemctl restart plugin_loader
+```
+Then go back to Gaming Mode and check the `...` menu.
+
+**2. If Decky is still missing, reinstall Decky.** This keeps your plugins and settings.
+```bash
+curl -L https://github.com/SteamDeckHomebrew/decky-installer/releases/latest/download/install_release.sh | sh
+```
+
+**3. Collect logs for a bug report.** This saves `decky-debug.txt` to your desktop.
+```bash
+{ systemctl status plugin_loader --no-pager; echo ----; journalctl -u plugin_loader -b --no-pager | tail -n 300; echo ----; journalctl -u ultramax-guardian -b --no-pager | tail -n 50; echo ----; ls -la ~/homebrew/plugins ~/homebrew/logs/UltraMax/crash 2>&1; tail -n 100 ~/homebrew/logs/UltraMax/crash/errors.log 2>&1; } > ~/Desktop/decky-debug.txt 2>&1
+```
+
+**To turn UltraMax back on later** (after updating to a fixed version):
+```bash
+sudo mv ~/UltraMax-disabled ~/homebrew/plugins/UltraMax; sudo systemctl restart plugin_loader
+```
+or simply run the install command again. A reboot always returns all tuning to stock.
+
+Why this happens: if Steam's interface crashes several times in a row while plugins load, Decky protects
+itself by shutting down until it's restarted. Step 1 removes the trigger and restarts it.
 
 ## Error and crash logs
 
