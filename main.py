@@ -11,6 +11,7 @@ from ultramax.adaptive import AutoController
 from ultramax.gamescope_fps import FpsMonitor
 from ultramax.metrics import Metrics
 from ultramax.safety import ThermalGuard, limit_mode, read_health
+from ultramax.updater import UpdateError, Updater, schedule_decky_restart
 from ultramax.tuning import PRESET_LABELS, PRESETS, Tuner
 from ultramax import upscale
 
@@ -72,6 +73,8 @@ class Plugin:
 
     async def _start(self):
         self.settings = _load_settings()
+        self.updater = Updater(decky.DECKY_PLUGIN_DIR, decky.DECKY_PLUGIN_SETTINGS_DIR, decky.DECKY_PLUGIN_RUNTIME_DIR,
+                               getattr(decky, "DECKY_PLUGIN_VERSION", None) or _local_version(), decky.logger)
         self.tuner = Tuner(STATE)
         self.metrics = Metrics()
         self.fps = FpsMonitor(decky.logger)
@@ -298,6 +301,41 @@ class Plugin:
 
     # ------------------------------------------------------------ logs
 
+    # ------------------------------------------------------------ updates
+
+    async def check_update(self, force: bool = False):
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(None, self.updater.check, bool(force))
+
+    async def _restart_after(self, label):
+        # Put the Deck at stock before Decky restarts (the new version re-applies).
+        await self.auto.stop()
+        self.tuner.revert_all()
+        schedule_decky_restart(3)
+        crashlog.event("info", f"{label}; restarting Decky in 3 s")
+
+    async def install_update(self):
+        loop = asyncio.get_event_loop()
+        try:
+            version = await loop.run_in_executor(None, self.updater.install_latest)
+            await self._restart_after(f"updated to {version}")
+            return {"ok": True, "version": version}
+        except UpdateError as e:
+            crashlog.event("warning", f"update failed: {e}")
+            return {"ok": False, "error": str(e)}
+        except Exception as e:  # noqa: BLE001
+            crashlog.crash("install_update")
+            return {"ok": False, "error": f"update failed: {e}"}
+
+    async def rollback_update(self):
+        try:
+            version = self.updater.rollback()
+            await self._restart_after(f"rolled back to {version}")
+            return {"ok": True, "version": version}
+        except Exception as e:  # noqa: BLE001
+            crashlog.event("warning", f"roll back failed: {e}")
+            return {"ok": False, "error": str(e)}
+
     async def frontend_boot_begin(self):
         """Called by the UI as it starts. A previous start that never reported
         'ok' means the Steam UI died while we were loading."""
@@ -450,6 +488,14 @@ class Plugin:
         else:
             self.recorder.keep_sharpness(None, None)
         return True
+
+
+def _local_version():
+    try:
+        with open(os.path.join(decky.DECKY_PLUGIN_DIR, "package.json")) as f:
+            return json.load(f).get("version")
+    except (OSError, ValueError):
+        return None
 
 
 def _desktop_session():

@@ -74,7 +74,12 @@ sudo systemctl restart plugin_loader
 Go back to Gaming Mode (desktop icon *Return to Gaming Mode*), press **`...`**, open the **Decky (plug)** tab,
 pick **UltraMax** and flip the switch on. It starts in *Auto* mode.
 
-To update later, just run Step 3 again. The plugin lives in `~/homebrew`, which SteamOS updates don't touch.
+**Updating:** from v1.2 on, open UltraMax in the Quick Access menu and scroll to **Updates**. It shows your
+version and the latest one on GitHub. Press **Update**, then **Confirm**. UltraMax downloads the new version, checks
+it's complete and error-free before touching anything, keeps your settings and logs, saves the old version, and
+restarts Decky (a few seconds). If a new version misbehaves, **Roll back** restores the previous one. The updater
+needs this repo to be public, or a read-only GitHub token saved in `~/homebrew/settings/UltraMax/github_token`.
+You can also still update by running Step 3 again. The plugin lives in `~/homebrew`, which SteamOS updates don't touch.
 If an update ever breaks Decky itself, rerun Step 2; your UltraMax settings are kept.
 
 ## What it changes (all within stock hardware limits)

@@ -52,6 +52,105 @@ const LOGS_ROUTE = "/ultramax-logs";
 const frontendBootBegin = callable<[], { safe_mode: boolean; strikes: number }>("frontend_boot_begin");
 const frontendBootOk = callable<[boolean], boolean>("frontend_boot_ok");
 const exitSafeMode = callable<[], boolean>("exit_safe_mode");
+type UpdateInfo = {
+  current: string;
+  latest: string | null;
+  available: boolean;
+  commit: string | null;
+  commit_msg?: string;
+  error: string;
+  backup: string | null;
+};
+const checkUpdate = callable<[boolean], UpdateInfo>("check_update");
+const installUpdate = callable<[], { ok: boolean; version?: string; error?: string }>("install_update");
+const rollbackUpdate = callable<[], { ok: boolean; version?: string; error?: string }>("rollback_update");
+
+function UpdatesSection() {
+  const [info, setInfo] = useState<UpdateInfo | null>(null);
+  const [busy, setBusy] = useState<string>("");
+  const [confirm, setConfirm] = useState(false);
+
+  const check = (force: boolean) => {
+    setBusy("Checking GitHub…");
+    checkUpdate(force)
+      .then(setInfo)
+      .catch((e) => setInfo({ current: "?", latest: null, available: false, commit: null, error: String(e), backup: null }))
+      .finally(() => setBusy(""));
+  };
+  useEffect(() => check(false), []);
+
+  const run = async (kind: "update" | "rollback") => {
+    setConfirm(false);
+    setBusy(kind === "update" ? "Downloading and checking the update…" : "Restoring the previous version…");
+    const r = await (kind === "update" ? installUpdate() : rollbackUpdate());
+    if (r.ok) {
+      setBusy(`Installed v${r.version}. Decky is restarting; UltraMax reopens in a few seconds.`);
+      toaster.toast({ title: "UltraMax", body: `v${r.version} installed. Decky is restarting…` });
+    } else {
+      setBusy("");
+      setInfo((i) => (i ? { ...i, error: r.error || "failed" } : i));
+    }
+  };
+
+  return (
+    <PanelSection title="Updates">
+      <PanelSectionRow>
+        <StatGrid
+          rows={[
+            ["Installed", info ? `v${info.current}` : "…"],
+            [
+              "Latest on GitHub",
+              info?.latest ? `v${info.latest}${info.commit ? ` (${info.commit})` : ""}` : info?.error ? "unavailable" : "…",
+              info?.available ? "#59bf40" : undefined,
+            ],
+          ]}
+        />
+      </PanelSectionRow>
+      {busy ? (
+        <PanelSectionRow>
+          <div style={{ fontSize: 12, color: "#8b929a" }}>{busy}</div>
+        </PanelSectionRow>
+      ) : null}
+      {info?.error && !busy ? (
+        <PanelSectionRow>
+          <div style={{ fontSize: 11, color: "#ffb84d" }}>{info.error}</div>
+        </PanelSectionRow>
+      ) : null}
+      {info?.available && !busy ? (
+        <PanelSectionRow>
+          {confirm ? (
+            <ButtonItem layout="below" onClick={() => run("update")}>
+              {`Confirm: install v${info.latest} and restart Decky`}
+            </ButtonItem>
+          ) : (
+            <ButtonItem layout="below" onClick={() => setConfirm(true)}>
+              {`Update to v${info.latest}`}
+            </ButtonItem>
+          )}
+        </PanelSectionRow>
+      ) : null}
+      {info && !info.available && !info.error && !busy ? (
+        <PanelSectionRow>
+          <div style={{ fontSize: 12, color: "#59bf40" }}>You're on the latest version.</div>
+        </PanelSectionRow>
+      ) : null}
+      {!busy ? (
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={() => check(true)}>
+            Check for updates
+          </ButtonItem>
+        </PanelSectionRow>
+      ) : null}
+      {info?.backup && !busy ? (
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={() => run("rollback")}>
+            {`Roll back to v${info.backup}`}
+          </ButtonItem>
+        </PanelSectionRow>
+      ) : null}
+    </PanelSection>
+  );
+}
 
 // Crash-loop guard. In safe mode UltraMax makes no direct SteamClient calls
 // (no upscaler writes, no perf/lifetime hooks): it tracks the running game by
@@ -464,6 +563,10 @@ function Content() {
           </Focusable>
         </PanelSectionRow>
       </PanelSection>
+
+      <ErrorBoundary where="updates">
+        <UpdatesSection />
+      </ErrorBoundary>
     </>
   );
 }

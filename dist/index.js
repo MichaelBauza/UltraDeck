@@ -409,6 +409,43 @@ const LOGS_ROUTE = "/ultramax-logs";
 const frontendBootBegin = callable("frontend_boot_begin");
 const frontendBootOk = callable("frontend_boot_ok");
 const exitSafeMode = callable("exit_safe_mode");
+const checkUpdate = callable("check_update");
+const installUpdate = callable("install_update");
+const rollbackUpdate = callable("rollback_update");
+function UpdatesSection() {
+    const [info, setInfo] = SP_REACT.useState(null);
+    const [busy, setBusy] = SP_REACT.useState("");
+    const [confirm, setConfirm] = SP_REACT.useState(false);
+    const check = (force) => {
+        setBusy("Checking GitHub…");
+        checkUpdate(force)
+            .then(setInfo)
+            .catch((e) => setInfo({ current: "?", latest: null, available: false, commit: null, error: String(e), backup: null }))
+            .finally(() => setBusy(""));
+    };
+    SP_REACT.useEffect(() => check(false), []);
+    const run = async (kind) => {
+        setConfirm(false);
+        setBusy(kind === "update" ? "Downloading and checking the update…" : "Restoring the previous version…");
+        const r = await (kind === "update" ? installUpdate() : rollbackUpdate());
+        if (r.ok) {
+            setBusy(`Installed v${r.version}. Decky is restarting; UltraMax reopens in a few seconds.`);
+            toaster.toast({ title: "UltraMax", body: `v${r.version} installed. Decky is restarting…` });
+        }
+        else {
+            setBusy("");
+            setInfo((i) => (i ? { ...i, error: r.error || "failed" } : i));
+        }
+    };
+    return (SP_JSX.jsxs(DFL.PanelSection, { title: "Updates", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(StatGrid, { rows: [
+                        ["Installed", info ? `v${info.current}` : "…"],
+                        [
+                            "Latest on GitHub",
+                            info?.latest ? `v${info.latest}${info.commit ? ` (${info.commit})` : ""}` : info?.error ? "unavailable" : "…",
+                            info?.available ? "#59bf40" : undefined,
+                        ],
+                    ] }) }), busy ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { fontSize: 12, color: "#8b929a" }, children: busy }) })) : null, info?.error && !busy ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { fontSize: 11, color: "#ffb84d" }, children: info.error }) })) : null, info?.available && !busy ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: confirm ? (SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => run("update"), children: `Confirm: install v${info.latest} and restart Decky` })) : (SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => setConfirm(true), children: `Update to v${info.latest}` })) })) : null, info && !info.available && !info.error && !busy ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { fontSize: 12, color: "#59bf40" }, children: "You're on the latest version." }) })) : null, !busy ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => check(true), children: "Check for updates" }) })) : null, info?.backup && !busy ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => run("rollback"), children: `Roll back to v${info.backup}` }) })) : null] }));
+}
 // Crash-loop guard. In safe mode UltraMax makes no direct SteamClient calls
 // (no upscaler writes, no perf/lifetime hooks): it tracks the running game by
 // polling and only talks to its own backend.
@@ -600,7 +637,7 @@ function Content() {
                                         ["Charge", `${f(m.bat_pct, 0, "%")} ${m.bat_status ? `(${m.bat_status})` : ""}`],
                                         ["Draw", f(m.bat_watts, 1, " W")],
                                         ["Time left", m.bat_minutes ? `${Math.floor(m.bat_minutes / 60)}h ${m.bat_minutes % 60}m` : "–"],
-                                    ] })] })) : ("Reading sensors…") }) }) })] }));
+                                    ] })] })) : ("Reading sensors…") }) }) }), SP_JSX.jsx(ErrorBoundary, { where: "updates", children: SP_JSX.jsx(UpdatesSection, {}) })] }));
 }
 var index = definePlugin(() => {
     // Track game start/stop even while the menu is closed, so per-game
