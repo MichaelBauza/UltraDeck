@@ -8,7 +8,7 @@ import {
   ToggleField,
   staticClasses,
 } from "@decky/ui";
-import { callable, definePlugin, toaster } from "@decky/api";
+import { addEventListener, callable, definePlugin, removeEventListener, toaster } from "@decky/api";
 import { Fragment, useEffect, useState } from "react";
 import { FaBolt } from "react-icons/fa";
 
@@ -150,6 +150,29 @@ function Content() {
             />
           </PanelSectionRow>
         ) : null}
+        {m?.safety ? (
+          <PanelSectionRow>
+            <Focusable style={{ width: "100%" }}>
+              <Sub title="Safety" />
+              <StatGrid
+                rows={[
+                  [
+                    "Thermal guard",
+                    m.safety.level === "ok"
+                      ? "OK"
+                      : m.safety.level === "soft"
+                      ? "Warm: limited to Smooth"
+                      : `Stock lockout${m.safety.lockout_s ? ` (${Math.ceil(m.safety.lockout_s / 60)} min)` : ""}`,
+                    m.safety.level === "ok" ? "#59bf40" : m.safety.level === "soft" ? "#ffb84d" : "#ff6b6b",
+                  ],
+                  ["APU / battery temp", `${f(m.safety.apu_c, 0, " °C")} / ${f(m.safety.bat_c, 0, " °C")}`],
+                  ["Guardian process", m.safety.guardian ? "running" : "not running", m.safety.guardian ? undefined : "#ffb84d"],
+                ]}
+              />
+              {m.safety.reason ? <div style={{ fontSize: 11, color: "#8b929a", marginTop: 3 }}>{m.safety.reason}</div> : null}
+            </Focusable>
+          </PanelSectionRow>
+        ) : null}
         {m?.auto ? (
           <PanelSectionRow>
             <Focusable style={{ width: "100%" }}>
@@ -278,6 +301,12 @@ export default definePlugin(() => {
   }
   reportRunningApp();
 
+  const safetyListener = addEventListener<[string, string]>("ultramax_safety", (level, reason) => {
+    const title =
+      level === "lockout" ? "UltraMax: back to stock" : level === "soft" ? "UltraMax: easing off" : "UltraMax: cooled down";
+    toaster.toast({ title, body: reason || "Normal tuning resumed." });
+  });
+
   return {
     name: "UltraMax",
     titleView: <div className={staticClasses.Title}>UltraMax</div>,
@@ -285,6 +314,7 @@ export default definePlugin(() => {
     icon: <FaBolt />,
     onDismount() {
       reg?.unregister?.();
+      removeEventListener("ultramax_safety", safetyListener);
     },
   };
 });

@@ -45,9 +45,79 @@ def _selected(raw):
     return m.group(1) if m else raw
 
 
+# ---------------------------------------------------------------- safety layer 1
+#
+# Every write the engine makes goes through _write(), which refuses anything
+# that isn't on this allowlist. Fan control, voltage, power caps (TDP) and
+# anything else that could push hardware past stock are simply not writable.
+
+STOCK_GPU_MAX_MHZ = 1600       # Steam Deck LCD and OLED stock GPU maximum
+STOCK_CPU_MAX_KHZ = 3_500_000  # Steam Deck stock CPU maximum
+SUPPORTED_BOARDS = {"Jupiter", "Galileo"}  # LCD, OLED
+
+_ALLOWED = [
+    (re.compile(r"^/proc/sys/vm/(swappiness|compaction_proactiveness|page_lock_unfairness)$"), re.compile(r"^\d{1,3}$")),
+    (re.compile(r"^/proc/sys/kernel/nmi_watchdog$"), re.compile(r"^[01]$")),
+    (re.compile(r"^/sys/kernel/mm/transparent_hugepage/enabled$"), re.compile(r"^(always|madvise|never)$")),
+    (re.compile(r"^/sys/kernel/mm/transparent_hugepage/shmem_enabled$"), re.compile(r"^(always|within_size|advise|never|deny|force)$")),
+    (re.compile(r"^/sys/kernel/mm/transparent_hugepage/khugepaged/defrag$"), re.compile(r"^[01]$")),
+    (re.compile(r"^/sys/devices/system/cpu/cpufreq/policy\d+/scaling_governor$"), re.compile(r"^[a-z_-]+$")),
+    (re.compile(r"^/sys/devices/system/cpu/cpufreq/policy\d+/energy_performance_preference$"), re.compile(r"^[a-z_-]+$")),
+    (re.compile(r"^/sys/devices/system/cpu/cpufreq/boost$"), re.compile(r"^[01]$")),
+    (re.compile(r"^/sys/devices/system/cpu/cpufreq/policy\d+/scaling_max_freq$"), None),  # checked below
+    (re.compile(r"^/sys/class/drm/card\d+/device/power_dpm_force_performance_level$"), re.compile(r"^(auto|manual|low|high|profile_standard|profile_min_sclk|profile_min_mclk|profile_peak)$")),
+    (re.compile(r"^/sys/class/drm/card\d+/device/pp_od_clk_voltage$"), None),  # checked below
+]
+
+
+class SafetyError(RuntimeError):
+    pass
+
+
+def _check_write(path, value):
+    value = str(value).strip()
+    for pat, val in _ALLOWED:
+        if not pat.match(path):
+            continue
+        if path.endswith("scaling_max_freq"):
+            if not value.isdigit() or int(value) > STOCK_CPU_MAX_KHZ:
+                raise SafetyError(f"refused CPU clock {value} kHz (stock max {STOCK_CPU_MAX_KHZ})")
+            return
+        if path.endswith("pp_od_clk_voltage"):
+            # Only SCLK (GPU core clock) edits within stock, commit and reset.
+            # Voltage ('vc'/'vo'), memory clock ('m') and anything else are refused.
+            if value in ("c", "r"):
+                return
+            m = re.match(r"^s [01] (\d+)$", value)
+            if m and int(m.group(1)) <= STOCK_GPU_MAX_MHZ:
+                return
+            raise SafetyError(f"refused GPU clock command '{value}'")
+        if val is None or val.match(value):
+            return
+        raise SafetyError(f"refused value '{value}' for {path}")
+    raise SafetyError(f"refused write to non-allowlisted path {path}")
+
+
 def _write(path, value):
+    real = os.path.realpath(path) if not path.startswith("/proc/") else path
+    # sysfs symlinks (card0/device -> /sys/devices/pci...) are checked by the
+    # path we were given; the realpath must still be inside /sys or /proc.
+    if not (real.startswith("/sys/") or real.startswith("/proc/")) and not os.environ.get("ULTRAMAX_TEST_ROOT"):
+        raise SafetyError(f"refused write outside /sys and /proc: {real}")
+    check = path
+    root = os.environ.get("ULTRAMAX_TEST_ROOT")
+    if root and check.startswith(root):
+        check = check[len(root):]
+    _check_write(check, value)
     with open(path, "w") as f:
         f.write(str(value))
+
+
+def is_supported_device():
+    """Only tune real Steam Decks; anything else gets stats only."""
+    if os.environ.get("ULTRAMAX_TEST_ROOT"):
+        return True
+    return (_read("/sys/class/dmi/id/board_name") or "") in SUPPORTED_BOARDS
 
 
 def boot_id():
@@ -221,11 +291,15 @@ class GpuPinTweak:
         if "level" not in rec:
             rec["level"] = _read(level_p)
             rec["sclk"] = {str(k): v for k, v in cur.items()}
-        top = rng[1]  # stock maximum straight from the driver
+        # Stock maximum straight from the driver, never above the Deck's 1600 MHz
+        # even if the driver reports a wider (unlocked) range.
+        top = min(rng[1], STOCK_GPU_MAX_MHZ)
         _write(level_p, "manual")
         _write(od_p, f"s 0 {top}")
         _write(od_p, f"s 1 {top}")
         _write(od_p, "c")
+        if _read(level_p) != "manual":
+            raise RuntimeError("GPU did not accept manual clock mode; left at stock")
         rec["pinned_mhz"] = top
 
     def revert(self, rec):
@@ -283,11 +357,14 @@ class CpuCapTweak:
         orig = rec.setdefault("originals", {})
         lo, hi = self.stock_range_khz()
         target = int(rec.get("target_khz") or hi)
+        hi = min(hi, STOCK_CPU_MAX_KHZ)
         target = max(lo or 0, min(hi, target))  # clamp to stock range
         for pol in self.policies():
             path = os.path.join(pol, "scaling_max_freq")
             orig.setdefault(path, _read(path))
             _write(path, target)
+            if _read(path) not in (str(target), None):
+                raise RuntimeError(f"{path} did not accept {target}")
         rec["target_khz"] = target
 
     def revert(self, rec):
@@ -350,6 +427,9 @@ class Tuner:
         return list(self.state["applied"].keys())
 
     def set_preset(self, preset):
+        if preset != "off" and not is_supported_device():
+            self.set_preset("off")
+            return ["Not a Steam Deck (board name not Jupiter/Galileo); tuning disabled, stats only."]
         want = [t for t in PRESETS.get(preset, []) if TWEAKS[t].available()]
         # Dynamic tweaks already applied by a controller are left in place.
         keep = [t for t in DYNAMIC.get(preset, []) if t in self.state["applied"]]
@@ -375,7 +455,7 @@ class Tuner:
         """Turn one tweak on/off (or update its parameters) on the fly."""
         t = TWEAKS[tid]
         if on:
-            if not t.available():
+            if not t.available() or not is_supported_device():
                 return False
             rec = self.state["applied"].get(tid, {})
             rec.update(params)

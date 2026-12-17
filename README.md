@@ -107,6 +107,43 @@ It never raises anything past stock: the CPU cap only goes *down* from 3.5 GHz (
 FPS can't be read), and the GPU pin is the driver's own stock maximum. The panel shows what it currently thinks
 the game is bound by, the current cap, and its last decision.
 
+## Safety: three independent layers
+
+UltraMax never touches the Deck's own protections: Valve's fan curve, the power (TDP) limit, voltages, the chip's
+built-in thermal throttling near 100 °C, its hardware thermal shutdown, and the battery charge controller all stay
+exactly as stock. On top of those, UltraMax adds three layers of its own:
+
+**Layer 1: hard limits on every write.** Every change goes through one function with an allowlist.
+- It refuses any GPU clock above 1600 MHz or CPU clock above 3.5 GHz (the stock maximums), even if the driver
+  would accept more.
+- It refuses all voltage, memory clock, fan and TDP files outright.
+- Each change is read back to confirm it took; if not, that tweak is undone.
+- Tuning only runs on a real Steam Deck (board name Jupiter or Galileo); anything else gets stats only.
+
+**Layer 2: thermal guard inside the plugin** (checks every second).
+
+| Condition | Action |
+|---|---|
+| APU ≥ 88 °C or battery ≥ 42 °C for 5 s | Ease off: Auto/Max drop to Smooth (no CPU/GPU clock changes) |
+| APU ≥ 93 °C or battery ≥ 45 °C | Everything back to stock immediately, locked for at least 10 min |
+| Fan reads 0 RPM while APU ≥ 70 °C for 10 s | Back to stock + lockout |
+| No temperature sensor readable | Never tunes (fails closed) |
+| Release | Only after the lockout time **and** 60 s below 75 °C APU / 38 °C battery |
+
+You get a notification each time it steps in, and the panel shows its state, temperatures and reason.
+
+**Layer 3: an independent guardian process.** A separate system service (`ultramax-guardian`), outside Decky,
+checks every 2 seconds:
+- If the plugin crashes or hangs (no heartbeat for 20 s), it reverts everything to stock.
+- If the APU hits 95 °C or the battery 47 °C, it reverts to stock and forces a 10-minute lockout. This backs up
+  layer 2 in case it somehow fails.
+- If the guardian isn't running, Auto and Max are disabled and only Smooth (memory tuning) is allowed.
+
+**And always:** all changes are runtime-only, so a reboot returns the Deck to 100% stock. Turning UltraMax
+off, Decky unloading the plugin, or uninstalling also reverts everything.
+
+To see what the guardian did: `journalctl -u ultramax-guardian`.
+
 ## What to expect (honest version)
 
 The Deck OLED's biggest FPS limit is its fixed 15 W power budget, which no software tweak within stock limits

@@ -1,15 +1,23 @@
+import asyncio
 import json
 import os
+import subprocess
+import time
 
 import decky  # provided by Decky Loader
 
 from ultramax.adaptive import AutoController
 from ultramax.gamescope_fps import FpsMonitor
 from ultramax.metrics import Metrics
+from ultramax.safety import ThermalGuard, limit_mode, read_health
 from ultramax.tuning import PRESET_LABELS, PRESETS, Tuner
 
 SETTINGS = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "settings.json")
 STATE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "state.json")
+HEARTBEAT = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "heartbeat")
+LOCKOUT = os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "lockout.json")
+GUARDIAN = os.path.join(decky.DECKY_PLUGIN_DIR, "py_modules", "ultramax", "guardian.py")
+CLEAN_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}  # no PyInstaller LD_LIBRARY_PATH
 
 DEFAULTS = {
     "enabled": False,       # master switch, off until the user turns it on
@@ -40,18 +48,28 @@ class Plugin:
         self.last_errors = []
         self.active_mode = "off"
         self.auto = AutoController(self.tuner, self.fps, lambda: self.app_id, decky.logger)
+        self.guard = ThermalGuard()
+        self.health = {}
+        self._beat()
+        self._start_guardian()
+        self.health = read_health()
+        self.guard.update(self.health, time.monotonic())  # judge temps before tuning anything
+        self.safety_task = asyncio.get_event_loop().create_task(self._safety_loop())
         # Start stock until the frontend reports which game (if any) is running.
         await self._apply()
         decky.logger.info("UltraMax loaded")
 
     async def _unload(self):
         # Leave the Deck at stock whenever the plugin isn't running.
+        self.safety_task.cancel()
         await self.auto.stop()
         self.tuner.revert_all()
+        self._stop_guardian()
         decky.logger.info("UltraMax unloaded, tweaks reverted")
 
     async def _uninstall(self):
         Tuner(STATE).revert_all()
+        self._stop_guardian()
         try:
             os.remove(STATE)
         except OSError:
@@ -72,7 +90,75 @@ class Plugin:
             return "off"  # no game running: stay stock to save battery
         prof = self.settings["profiles"].get(str(self.app_id), {})
         mode = prof.get("mode", "default")
-        return self.settings["default_mode"] if mode == "default" else mode
+        mode = self.settings["default_mode"] if mode == "default" else mode
+        mode = limit_mode(mode, self.guard.level)  # thermal guard always wins
+        if not getattr(self, "guardian_ok", False):
+            # Without the independent backstop, don't touch CPU/GPU clocks.
+            mode = limit_mode(mode, "soft")
+        return mode
+
+    # ------------------------------------------------------------ safety
+
+    def _beat(self):
+        os.makedirs(os.path.dirname(HEARTBEAT), exist_ok=True)
+        with open(HEARTBEAT, "w") as f:
+            f.write(str(time.time()))
+
+    def _start_guardian(self):
+        subprocess.run(["/usr/bin/systemctl", "stop", "ultramax-guardian"], env=CLEAN_ENV, capture_output=True)
+        r = subprocess.run(
+            ["/usr/bin/systemd-run", "--unit=ultramax-guardian", "--collect", "--quiet",
+             "/usr/bin/python3", "-I", GUARDIAN, "--state", STATE, "--heartbeat", HEARTBEAT, "--lockout", LOCKOUT],
+            env=CLEAN_ENV, capture_output=True, text=True,
+        )
+        self.guardian_ok = r.returncode == 0
+        if not self.guardian_ok:
+            decky.logger.error(f"guardian failed to start: {r.stderr.strip()}")
+
+    def _stop_guardian(self):
+        subprocess.run(["/usr/bin/systemctl", "stop", "ultramax-guardian"], env=CLEAN_ENV, capture_output=True)
+
+    def _guardian_alive(self):
+        r = subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", "ultramax-guardian"], env=CLEAN_ENV)
+        return r.returncode == 0
+
+    async def _safety_loop(self):
+        n = 0
+        while True:
+            try:
+                self._beat()
+                now = time.monotonic()
+                # Honor a lockout written by the independent guardian.
+                try:
+                    with open(LOCKOUT) as f:
+                        lk = json.load(f)
+                    if lk.get("until", 0) > time.time():
+                        self.guard._lock(now, lk.get("reason", "guardian lockout"))
+                    os.remove(LOCKOUT)
+                except (OSError, ValueError):
+                    pass
+                self.health = read_health()
+                before = self.guard.level
+                after = self.guard.update(self.health, now)
+                n += 1
+                if n % 15 == 0:
+                    was = self.guardian_ok
+                    if not self._guardian_alive():
+                        self._start_guardian()  # keep layer 3 running
+                    self.guardian_ok = self._guardian_alive()
+                    if was != self.guardian_ok:
+                        await self._apply()
+                if after != before:
+                    decky.logger.warning(f"thermal guard {before} -> {after}: {self.guard.reason}")
+                    await self._apply()
+                    await decky.emit("ultramax_safety", after, self.guard.reason)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                decky.logger.error(f"safety loop error: {e}; reverting to stock")
+                await self.auto.stop()
+                self.tuner.revert_all()
+            await asyncio.sleep(1)
 
     async def _apply(self):
         mode = self._mode_for_current()
@@ -100,6 +186,19 @@ class Plugin:
             "tweaks": self.tuner.describe(),
             "errors": self.last_errors,
             "auto": self.auto.status() if self.active_mode == "auto" else None,
+            "safety": self._safety_status(),
+        }
+
+    def _safety_status(self):
+        g = self.guard
+        return {
+            "level": g.level,
+            "reason": g.reason,
+            "lockout_s": max(0, int(g.lockout_until - time.monotonic())) if g.level == "lockout" else 0,
+            "guardian": bool(getattr(self, "guardian_ok", False)),
+            "trips": g.trips,
+            "apu_c": self.health.get("apu_c"),
+            "bat_c": self.health.get("bat_c"),
         }
 
     async def set_enabled(self, enabled: bool):
@@ -148,4 +247,5 @@ class Plugin:
                                                        "fps_available": None, "fps_error": ""})
         m["active_mode"] = self.active_mode
         m["auto"] = self.auto.status() if self.active_mode == "auto" else None
+        m["safety"] = self._safety_status()
         return m

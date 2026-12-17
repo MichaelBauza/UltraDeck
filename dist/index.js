@@ -16,6 +16,8 @@ if (api._version != API_VERSION) {
     console.warn(`[@decky/api] Requested API version ${API_VERSION} but the running loader only supports version ${api._version}. Some features may not work.`);
 }
 const callable = api.callable;
+const addEventListener = api.addEventListener;
+const removeEventListener = api.removeEventListener;
 const toaster = api.toaster;
 const definePlugin = (fn) => {
     return (...args) => {
@@ -155,7 +157,19 @@ function Content() {
         if (x.errors?.length)
             toaster.toast({ title: "UltraMax", body: x.errors.join("; ") });
     });
-    return (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsxs(DFL.PanelSection, { title: "Boost", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: "UltraMax", description: st.enabled ? (st.app_id ? `Active: ${modeLabel}` : "Armed. Applies when a game starts.") : "Off. Deck is at stock settings.", checked: st.enabled, onChange: (v) => update(setEnabled(v)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "Default mode", rgOptions: presetOpts.filter((o) => o.data !== "off"), selectedOption: st.default_mode, onChange: (o) => update(setDefaultMode(o.data)) }) }), st.app_id ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: `This game${st.app_name ? `: ${st.app_name}` : ""}`, rgOptions: gameOpts, selectedOption: st.game_mode, onChange: (o) => update(setGameMode(o.data)) }) })) : null, m?.auto ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs(DFL.Focusable, { style: { width: "100%" }, children: [SP_JSX.jsx(Sub, { title: "Auto controller" }), SP_JSX.jsx(StatGrid, { rows: [
+    return (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsxs(DFL.PanelSection, { title: "Boost", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: "UltraMax", description: st.enabled ? (st.app_id ? `Active: ${modeLabel}` : "Armed. Applies when a game starts.") : "Off. Deck is at stock settings.", checked: st.enabled, onChange: (v) => update(setEnabled(v)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "Default mode", rgOptions: presetOpts.filter((o) => o.data !== "off"), selectedOption: st.default_mode, onChange: (o) => update(setDefaultMode(o.data)) }) }), st.app_id ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: `This game${st.app_name ? `: ${st.app_name}` : ""}`, rgOptions: gameOpts, selectedOption: st.game_mode, onChange: (o) => update(setGameMode(o.data)) }) })) : null, m?.safety ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs(DFL.Focusable, { style: { width: "100%" }, children: [SP_JSX.jsx(Sub, { title: "Safety" }), SP_JSX.jsx(StatGrid, { rows: [
+                                        [
+                                            "Thermal guard",
+                                            m.safety.level === "ok"
+                                                ? "OK"
+                                                : m.safety.level === "soft"
+                                                    ? "Warm: limited to Smooth"
+                                                    : `Stock lockout${m.safety.lockout_s ? ` (${Math.ceil(m.safety.lockout_s / 60)} min)` : ""}`,
+                                            m.safety.level === "ok" ? "#59bf40" : m.safety.level === "soft" ? "#ffb84d" : "#ff6b6b",
+                                        ],
+                                        ["APU / battery temp", `${f(m.safety.apu_c, 0, " °C")} / ${f(m.safety.bat_c, 0, " °C")}`],
+                                        ["Guardian process", m.safety.guardian ? "running" : "not running", m.safety.guardian ? undefined : "#ffb84d"],
+                                    ] }), m.safety.reason ? SP_JSX.jsx("div", { style: { fontSize: 11, color: "#8b929a", marginTop: 3 }, children: m.safety.reason }) : null] }) })) : null, m?.auto ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs(DFL.Focusable, { style: { width: "100%" }, children: [SP_JSX.jsx(Sub, { title: "Auto controller" }), SP_JSX.jsx(StatGrid, { rows: [
                                         ["Game is", m.auto.bound],
                                         ["CPU cap", `${m.auto.cpu_cap_mhz} / ${m.auto.cpu_max_mhz} MHz`],
                                         ["GPU pinned", m.auto.gpu_pinned ? "yes (stock max)" : "no (auto)"],
@@ -205,6 +219,10 @@ var index = definePlugin(() => {
         console.error("UltraMax: could not register app lifetime notifications", e);
     }
     reportRunningApp();
+    const safetyListener = addEventListener("ultramax_safety", (level, reason) => {
+        const title = level === "lockout" ? "UltraMax: back to stock" : level === "soft" ? "UltraMax: easing off" : "UltraMax: cooled down";
+        toaster.toast({ title, body: reason || "Normal tuning resumed." });
+    });
     return {
         name: "UltraMax",
         titleView: SP_JSX.jsx("div", { className: DFL.staticClasses.Title, children: "UltraMax" }),
@@ -212,6 +230,7 @@ var index = definePlugin(() => {
         icon: SP_JSX.jsx(FaBolt, {}),
         onDismount() {
             reg?.unregister?.();
+            removeEventListener("ultramax_safety", safetyListener);
         },
     };
 });

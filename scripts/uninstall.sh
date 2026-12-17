@@ -10,6 +10,7 @@ if [ -f "$DEST/py_modules/ultramax/tuning.py" ]; then
   sudo ULTRAMAX_STATE="$SETTINGS/state.json" python3 "$DEST/py_modules/ultramax/tuning.py" revert || true
 fi
 
+sudo systemctl stop ultramax-guardian 2>/dev/null || true
 echo "Removing plugin files..."
 sudo rm -rf "$DEST" "$SETTINGS" "$HOME/homebrew/logs/UltraMax" "$HOME/homebrew/data/UltraMax"
 sudo systemctl restart plugin_loader
