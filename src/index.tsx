@@ -49,6 +49,15 @@ const openLogFolder = callable<[], boolean>("open_log_folder");
 const logFrontendError = callable<[string, string], boolean>("log_frontend_error");
 
 const LOGS_ROUTE = "/ultramax-logs";
+const frontendBootBegin = callable<[], { safe_mode: boolean; strikes: number }>("frontend_boot_begin");
+const frontendBootOk = callable<[boolean], boolean>("frontend_boot_ok");
+const exitSafeMode = callable<[], boolean>("exit_safe_mode");
+
+// Crash-loop guard. In safe mode UltraMax makes no direct SteamClient calls
+// (no upscaler writes, no perf/lifetime hooks): it tracks the running game by
+// polling and only talks to its own backend.
+let SAFE_MODE = false;
+const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 class ErrorBoundary extends Component<{ where: string; children: ReactNode }, { err: string | null }> {
   state = { err: null as string | null };
@@ -171,6 +180,7 @@ let lastAppId = 0;
 async function reportRunningApp() {
   const a = currentApp();
   await setRunningApp(a.id, a.name);
+  if (SAFE_MODE) return;
   // Bring Steam's upscaler settings in line for the game that started, and
   // for the one that just exited (its Target-FPS step lands at exit, so the
   // next launch picks up the new render resolution).
@@ -358,7 +368,32 @@ function Content() {
         </PanelSectionRow>
       </PanelSection>
 
-      <UpscalerPanel appId={st.app_id} />
+      {SAFE_MODE ? (
+        <PanelSection title="Safe mode">
+          <PanelSectionRow>
+            <div style={{ fontSize: 12, color: "#ffb84d" }}>
+              Steam restarted while UltraMax was loading, so the upscaler and Steam hooks are paused. Tuning, safety and stats
+              still work. Details are in the error log.
+            </div>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              onClick={() =>
+                exitSafeMode().then(() =>
+                  toaster.toast({ title: "UltraMax", body: "Safe mode off. It takes effect the next time Steam starts." }),
+                )
+              }
+            >
+              Turn off safe mode
+            </ButtonItem>
+          </PanelSectionRow>
+        </PanelSection>
+      ) : (
+        <ErrorBoundary where="upscaler panel">
+          <UpscalerPanel appId={st.app_id} />
+        </ErrorBoundary>
+      )}
 
       <PanelSection title="Live stats">
         <PanelSectionRow>
@@ -437,21 +472,60 @@ export default definePlugin(() => {
   // Track game start/stop even while the menu is closed, so per-game
   // profiles apply on launch and the Deck goes back to stock on exit.
   let reg: any = null;
-  const unwatchPerf = watchPerfState();
-  try {
-    reg = SteamClient.GameSessions.RegisterForAppLifetimeNotifications(() => {
-      setTimeout(reportRunningApp, 1500);
-    });
-  } catch (e) {
-    console.error("UltraMax: could not register app lifetime notifications", e);
-  }
-  reportRunningApp();
+  let unwatchPerf: () => void = () => {};
+  let poll: any = null;
+  let alive = true;
 
-  routerHook.addRoute(LOGS_ROUTE, () => (
-    <ErrorBoundary where="log viewer">
-      <LogsPage />
-    </ErrorBoundary>
-  ));
+  // Nothing touches SteamClient synchronously here. Startup runs after a
+  // short delay (past Decky's own 5 s startup crash check), every step is
+  // isolated, and a start that never completes puts the next one in safe mode.
+  (async () => {
+    try {
+      const b = await frontendBootBegin();
+      SAFE_MODE = b.safe_mode;
+    } catch (e) {
+      console.error("UltraMax: boot guard unavailable", e);
+    }
+    await sleepMs(6000);
+    if (!alive) return;
+    if (SAFE_MODE) {
+      toaster.toast({ title: "UltraMax safe mode", body: "Steam restarted during startup, so Steam hooks are paused. Tuning still works." });
+      let last = -1;
+      poll = setInterval(() => {
+        const a = currentApp();
+        if (a.id !== last) {
+          last = a.id;
+          setRunningApp(a.id, a.name).catch(() => {});
+        }
+      }, 3000);
+    } else {
+      try {
+        unwatchPerf = watchPerfState();
+      } catch (e) {
+        logFrontendError("startup: perf watch", String(e)).catch(() => {});
+      }
+      try {
+        reg = SteamClient.GameSessions.RegisterForAppLifetimeNotifications(() => {
+          setTimeout(() => reportRunningApp().catch((e) => logFrontendError("app change", String(e))), 1500);
+        });
+      } catch (e) {
+        logFrontendError("startup: lifetime hook", String(e)).catch(() => {});
+      }
+      reportRunningApp().catch((e) => logFrontendError("startup: report app", String(e)));
+    }
+    await sleepMs(20000);
+    if (alive) frontendBootOk(SAFE_MODE).catch(() => {});
+  })();
+
+  try {
+    routerHook.addRoute(LOGS_ROUTE, () => (
+      <ErrorBoundary where="log viewer">
+        <LogsPage />
+      </ErrorBoundary>
+    ));
+  } catch (e) {
+    console.error("UltraMax: could not add log route", e);
+  }
 
   const safetyListener = addEventListener<[string, string]>("ultramax_safety", (level, reason) => {
     const title =
@@ -469,10 +543,16 @@ export default definePlugin(() => {
     ),
     icon: <FaBolt />,
     onDismount() {
-      reg?.unregister?.();
-      removeEventListener("ultramax_safety", safetyListener);
-      routerHook.removeRoute(LOGS_ROUTE);
-      unwatchPerf();
+      alive = false;
+      try {
+        reg?.unregister?.();
+        if (poll) clearInterval(poll);
+        unwatchPerf();
+        removeEventListener("ultramax_safety", safetyListener);
+        routerHook.removeRoute(LOGS_ROUTE);
+      } catch (e) {
+        console.error("UltraMax: unload error", e);
+      }
     },
   };
 });

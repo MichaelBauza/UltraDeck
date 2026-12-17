@@ -1,6 +1,6 @@
 {
   "name": "ultramax",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Steam Deck OLED performance tuning + live stats (Decky Loader plugin)",
   "type": "module",
   "scripts": {

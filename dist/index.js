@@ -406,6 +406,14 @@ const clearLogs = callable("clear_logs");
 const openLogFolder = callable("open_log_folder");
 const logFrontendError = callable("log_frontend_error");
 const LOGS_ROUTE = "/ultramax-logs";
+const frontendBootBegin = callable("frontend_boot_begin");
+const frontendBootOk = callable("frontend_boot_ok");
+const exitSafeMode = callable("exit_safe_mode");
+// Crash-loop guard. In safe mode UltraMax makes no direct SteamClient calls
+// (no upscaler writes, no perf/lifetime hooks): it tracks the running game by
+// polling and only talks to its own backend.
+let SAFE_MODE = false;
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 class ErrorBoundary extends SP_REACT.Component {
     constructor() {
         super(...arguments);
@@ -475,6 +483,8 @@ let lastAppId = 0;
 async function reportRunningApp() {
     const a = currentApp();
     await setRunningApp(a.id, a.name);
+    if (SAFE_MODE)
+        return;
     // Bring Steam's upscaler settings in line for the game that started, and
     // for the one that just exited (its Target-FPS step lands at exit, so the
     // next launch picks up the new render resolution).
@@ -559,7 +569,7 @@ function Content() {
                                     ] }), SP_JSX.jsx("div", { style: { fontSize: 11, color: "#8b929a", marginTop: 3 }, children: m.auto.last_action })] }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => setShowTweaks(!showTweaks), children: showTweaks ? "Hide tweak details" : "Show tweak details" }) }), showTweaks && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Focusable, { style: { fontSize: 12 }, children: st.tweaks.map((t) => (SP_JSX.jsxs("div", { style: { marginBottom: 6 }, children: [SP_JSX.jsxs("div", { style: { color: t.applied ? "#59bf40" : t.available ? "white" : "#8b929a" }, children: [t.applied ? "● " : "○ ", t.label, " ", t.detail && `(${t.detail})`, " ", !t.available && "(not supported here)"] }), SP_JSX.jsx("div", { style: { color: "#8b929a" }, children: t.desc })] }, t.id))) }) })), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => update(revertNow().then(async (x) => (await restoreAllUpscaler(), x))), children: "Revert everything to stock" }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => {
                                 DFL.Navigation.CloseSideMenus();
                                 DFL.Navigation.Navigate(LOGS_ROUTE);
-                            }, children: "Open error & crash logs" }) })] }), SP_JSX.jsx(UpscalerPanel, { appId: st.app_id }), SP_JSX.jsx(DFL.PanelSection, { title: "Live stats", children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Focusable, { style: { width: "100%" }, children: m ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(Sub, { title: "Frame rate" }), SP_JSX.jsx(StatGrid, { rows: st.app_id
+                            }, children: "Open error & crash logs" }) })] }), SAFE_MODE ? (SP_JSX.jsxs(DFL.PanelSection, { title: "Safe mode", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { fontSize: 12, color: "#ffb84d" }, children: "Steam restarted while UltraMax was loading, so the upscaler and Steam hooks are paused. Tuning, safety and stats still work. Details are in the error log." }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => exitSafeMode().then(() => toaster.toast({ title: "UltraMax", body: "Safe mode off. It takes effect the next time Steam starts." })), children: "Turn off safe mode" }) })] })) : (SP_JSX.jsx(ErrorBoundary, { where: "upscaler panel", children: SP_JSX.jsx(UpscalerPanel, { appId: st.app_id }) })), SP_JSX.jsx(DFL.PanelSection, { title: "Live stats", children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Focusable, { style: { width: "100%" }, children: m ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(Sub, { title: "Frame rate" }), SP_JSX.jsx(StatGrid, { rows: st.app_id
                                         ? m.fps_available === false
                                             ? [["FPS", "unavailable"]]
                                             : [
@@ -596,17 +606,61 @@ var index = definePlugin(() => {
     // Track game start/stop even while the menu is closed, so per-game
     // profiles apply on launch and the Deck goes back to stock on exit.
     let reg = null;
-    const unwatchPerf = watchPerfState();
+    let unwatchPerf = () => { };
+    let poll = null;
+    let alive = true;
+    // Nothing touches SteamClient synchronously here. Startup runs after a
+    // short delay (past Decky's own 5 s startup crash check), every step is
+    // isolated, and a start that never completes puts the next one in safe mode.
+    (async () => {
+        try {
+            const b = await frontendBootBegin();
+            SAFE_MODE = b.safe_mode;
+        }
+        catch (e) {
+            console.error("UltraMax: boot guard unavailable", e);
+        }
+        await sleepMs(6000);
+        if (!alive)
+            return;
+        if (SAFE_MODE) {
+            toaster.toast({ title: "UltraMax safe mode", body: "Steam restarted during startup, so Steam hooks are paused. Tuning still works." });
+            let last = -1;
+            poll = setInterval(() => {
+                const a = currentApp();
+                if (a.id !== last) {
+                    last = a.id;
+                    setRunningApp(a.id, a.name).catch(() => { });
+                }
+            }, 3000);
+        }
+        else {
+            try {
+                unwatchPerf = watchPerfState();
+            }
+            catch (e) {
+                logFrontendError("startup: perf watch", String(e)).catch(() => { });
+            }
+            try {
+                reg = SteamClient.GameSessions.RegisterForAppLifetimeNotifications(() => {
+                    setTimeout(() => reportRunningApp().catch((e) => logFrontendError("app change", String(e))), 1500);
+                });
+            }
+            catch (e) {
+                logFrontendError("startup: lifetime hook", String(e)).catch(() => { });
+            }
+            reportRunningApp().catch((e) => logFrontendError("startup: report app", String(e)));
+        }
+        await sleepMs(20000);
+        if (alive)
+            frontendBootOk(SAFE_MODE).catch(() => { });
+    })();
     try {
-        reg = SteamClient.GameSessions.RegisterForAppLifetimeNotifications(() => {
-            setTimeout(reportRunningApp, 1500);
-        });
+        routerHook.addRoute(LOGS_ROUTE, () => (SP_JSX.jsx(ErrorBoundary, { where: "log viewer", children: SP_JSX.jsx(LogsPage, {}) })));
     }
     catch (e) {
-        console.error("UltraMax: could not register app lifetime notifications", e);
+        console.error("UltraMax: could not add log route", e);
     }
-    reportRunningApp();
-    routerHook.addRoute(LOGS_ROUTE, () => (SP_JSX.jsx(ErrorBoundary, { where: "log viewer", children: SP_JSX.jsx(LogsPage, {}) })));
     const safetyListener = addEventListener("ultramax_safety", (level, reason) => {
         const title = level === "lockout" ? "UltraMax: back to stock" : level === "soft" ? "UltraMax: easing off" : "UltraMax: cooled down";
         toaster.toast({ title, body: reason || "Normal tuning resumed." });
@@ -617,10 +671,18 @@ var index = definePlugin(() => {
         content: (SP_JSX.jsx(ErrorBoundary, { where: "Quick Access panel", children: SP_JSX.jsx(Content, {}) })),
         icon: SP_JSX.jsx(FaBolt, {}),
         onDismount() {
-            reg?.unregister?.();
-            removeEventListener("ultramax_safety", safetyListener);
-            routerHook.removeRoute(LOGS_ROUTE);
-            unwatchPerf();
+            alive = false;
+            try {
+                reg?.unregister?.();
+                if (poll)
+                    clearInterval(poll);
+                unwatchPerf();
+                removeEventListener("ultramax_safety", safetyListener);
+                routerHook.removeRoute(LOGS_ROUTE);
+            }
+            catch (e) {
+                console.error("UltraMax: unload error", e);
+            }
         },
     };
 });

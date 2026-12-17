@@ -27,7 +27,14 @@ DEFAULTS = {
     "enabled": False,       # master switch, off until the user turns it on
     "default_mode": "auto",  # preset used for games without their own profile
     "profiles": {},         # appid -> {"mode": preset|"default", "name": str}
+    "boot": {"pending": False, "strikes": 0},  # crash-loop guard
 }
+
+# After this many startups in a row where the Steam UI went down before
+# UltraMax's frontend finished loading, it starts in safe mode (no direct
+# Steam client calls). Decky itself shuts down after ~4 rapid UI crashes,
+# so this kicks in first.
+SAFE_MODE_STRIKES = 2
 
 
 def _load_settings():
@@ -290,6 +297,34 @@ class Plugin:
         return m
 
     # ------------------------------------------------------------ logs
+
+    async def frontend_boot_begin(self):
+        """Called by the UI as it starts. A previous start that never reported
+        'ok' means the Steam UI died while we were loading."""
+        b = self.settings.setdefault("boot", {"pending": False, "strikes": 0})
+        if b.get("pending"):
+            b["strikes"] = int(b.get("strikes", 0)) + 1
+            crashlog.event("error", f"Steam UI restarted while UltraMax was loading (unclean start #{b['strikes']})")
+        b["pending"] = True
+        self._save()
+        safe = b["strikes"] >= SAFE_MODE_STRIKES
+        if safe:
+            crashlog.event("warning", "starting in SAFE MODE: Steam integrations (upscaler, game tracking hooks) paused")
+        return {"safe_mode": safe, "strikes": b["strikes"]}
+
+    async def frontend_boot_ok(self, safe_mode: bool):
+        b = self.settings.setdefault("boot", {"pending": False, "strikes": 0})
+        b["pending"] = False
+        if not safe_mode:
+            b["strikes"] = 0  # a clean, full start clears the record
+        self._save()
+        return True
+
+    async def exit_safe_mode(self):
+        self.settings["boot"] = {"pending": False, "strikes": 0}
+        self._save()
+        crashlog.event("info", "safe mode turned off from the UI")
+        return True
 
     async def get_logs(self):
         return {"folder": crashlog.folder(), "files": crashlog.list_files(), "desktop": _desktop_session()}

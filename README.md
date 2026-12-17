@@ -199,6 +199,11 @@ or simply run the install command again. A reboot always returns all tuning to s
 Why this happens: if Steam's interface crashes several times in a row while plugins load, Decky protects
 itself by shutting down until it's restarted. Step 1 removes the trigger and restarts it.
 
+**Built-in protection (v1.1+):** UltraMax now waits until Decky's own startup check has passed before touching
+any Steam features. If Steam's interface restarts twice in a row while UltraMax is loading, the next start
+uses **safe mode**: the upscaler and Steam hooks are paused, while tuning, safety and stats keep working. The
+panel shows a "Safe mode" box with a button to turn it off. Each unclean start is written to the error log.
+
 ## Error and crash logs
 
 UltraMax records every warning, error, safety intervention and crash in one folder:
