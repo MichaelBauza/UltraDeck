@@ -10,6 +10,71 @@ live stats in the Quick Access menu (the `...` button).
 - **Fully reversible:** every change is a runtime kernel setting. Turning UltraMax off, uninstalling, or simply
   rebooting puts the Deck back to stock.
 
+## Install (copy and paste)
+
+Everything below runs on the Deck in **Desktop Mode** (hold Power > *Switch to Desktop*), in the **Konsole**
+app (Application Launcher > System > Konsole). To paste in Konsole: **Ctrl+Shift+V**.
+
+### Step 1: set a sudo password (one time only)
+
+SteamOS ships without one, and the installer needs it. Skip this if you've already set one.
+
+```bash
+passwd
+```
+
+Type a new password twice. Nothing appears on screen while you type; that's normal. Remember it, since every
+`sudo` command asks for it.
+
+### Step 2: install Decky Loader (skip if you already have it)
+
+```bash
+curl -L https://github.com/SteamDeckHomebrew/decky-installer/releases/latest/download/install_release.sh | sh
+```
+
+### Step 3: install UltraMax
+
+**If this repo is public**, one command does it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MichaelBauza/UltraDeck/main/scripts/install.sh | bash
+```
+
+**If this repo is private**, that command can't download it. Instead:
+
+1. Open this page in the Deck's web browser, sign in to GitHub, and click **Code > Download ZIP**.
+2. Run:
+   ```bash
+   cd ~/Downloads
+   unzip -o UltraDeck-main.zip
+   bash UltraDeck-main/scripts/install.sh UltraDeck-main.zip
+   ```
+
+Either way, the installer asks for your sudo password once, copies the plugin to
+`~/homebrew/plugins/UltraMax`, and restarts Decky.
+
+<details>
+<summary>What the installer runs with sudo (if you'd rather do it by hand)</summary>
+
+```bash
+# from inside the unzipped UltraDeck-main folder
+sudo rm -rf ~/homebrew/plugins/UltraMax
+sudo mkdir -p ~/homebrew/plugins/UltraMax
+sudo cp -r plugin.json package.json main.py py_modules dist LICENSE README.md ~/homebrew/plugins/UltraMax/
+sudo install -m 0755 scripts/uninstall.sh ~/homebrew/plugins/UltraMax/uninstall.sh
+sudo install -m 0755 scripts/ultramax ~/homebrew/plugins/UltraMax/ultramax
+sudo systemctl restart plugin_loader
+```
+</details>
+
+### Step 4: use it
+
+Go back to Gaming Mode (desktop icon *Return to Gaming Mode*), press **`...`**, open the **Decky (plug)** tab,
+pick **UltraMax** and flip the switch on. It starts in *Auto* mode.
+
+To update later, just run Step 3 again. The plugin lives in `~/homebrew`, which SteamOS updates don't touch.
+If an update ever breaks Decky itself, rerun Step 2; your UltraMax settings are kept.
+
 ## What it changes (all within stock hardware limits)
 
 | Tweak | Mode | What it does |
@@ -61,25 +126,6 @@ For bigger gains, combine with Steam's built-in options: a lower resolution plus
 
 FPS comes from gamescope's per-app frame statistics, which need Gaming Mode on a recent SteamOS (3.7+).
 On older builds the FPS row shows "unavailable" and everything else still works.
-
-## Install
-
-You need [Decky Loader](https://decky.xyz) and a sudo password (in Konsole run `passwd` once if you never set one).
-
-1. Switch to Desktop Mode and open **Konsole**.
-2. Run:
-   ```bash
-   curl -fsSL https://raw.githubusercontent.com/MichaelBauza/UltraDeck/main/scripts/install.sh | bash
-   ```
-   If the repo is private, that download fails. Instead open the repo in the Deck's browser while signed in
-   to GitHub, choose **Code > Download ZIP**, then run:
-   ```bash
-   cd ~/Downloads && unzip -o UltraDeck-main.zip && bash UltraDeck-main/scripts/install.sh UltraDeck-main.zip
-   ```
-3. Return to Gaming Mode, press `...`, open the Decky (plug) tab and pick **UltraMax**.
-
-The plugin lives in `~/homebrew`, which SteamOS updates don't touch. If an update ever breaks Decky itself,
-reinstall Decky and UltraMax comes back with your settings; it re-applies your mode on the next game launch.
 
 ## Uninstall
 
