@@ -86,6 +86,313 @@ function FaBolt (props) {
   return GenIcon({"attr":{"viewBox":"0 0 320 512"},"child":[{"tag":"path","attr":{"d":"M296 160H180.6l42.6-129.8C227.2 15 215.7 0 200 0H56C44 0 33.8 8.9 32.2 20.8l-32 240C-1.7 275.2 9.5 288 24 288h118.7L96.6 482.5c-3.6 15.2 8 29.5 23.3 29.5 8.4 0 16.4-4.4 20.8-12l176-304c9.3-15.9-2.2-36-20.7-36z"},"child":[]}]})(props);
 }
 
+// Steam's per-game performance settings (Quick Access > Performance) and the
+// per-game "Game Resolution" override, driven through SteamClient.
+//
+// Steam takes perf changes as a base64 CMsgSystemPerfUpdateSettings protobuf
+// and reports state as CMsgSystemPerfState. Field numbers are from Steam's
+// webui/common.proto (SteamDatabase/Protobufs):
+//   CMsgSystemPerfUpdateSettings { 1 gameid uint64, 2 reset_to_default, 3 settings_delta CMsgSystemPerfSettings }
+//   CMsgSystemPerfState          { 1 limits, 2 settings CMsgSystemPerfSettings, 3 current_game_id, 4 active_profile_game_id }
+//   CMsgSystemPerfSettings       { 1 global, 2 per_app CMsgSystemPerfSettingsPerApp }
+//   CMsgSystemPerfSettingsPerApp { 3 is_variable_resolution_enabled (half-rate shading), 9 fsr_sharpness,
+//                                  14 is_game_perf_profile_enabled, 24 split_scaling_filter, 25 split_scaling_scaler }
+// Enums: split_scaling_filter 1 Linear, 2 Nearest, 3 FSR, 4 NIS; scaler 1 Auto, 2 Integer, 3 Fit, 4 Fill, 5 Stretch.
+const FILTER = { Linear: 1, FSR: 3};
+const FIELDS = [
+    ["halfRate", 3],
+    ["fsrSharpness", 9],
+    ["profileEnabled", 14],
+    ["filter", 24],
+    ["scaler", 25],
+];
+// ------------------------------------------------------------ protobuf bits
+function varint(v, out) {
+    if (v < 0n)
+        v = (1n << 64n) + v; // two's complement for negative int32/64
+    while (v > 0x7fn) {
+        out.push(Number(v & 0x7fn) | 0x80);
+        v >>= 7n;
+    }
+    out.push(Number(v));
+}
+const key = (field, wire, out) => varint(BigInt(field * 8 + wire), out);
+function scalar(field, value, out) {
+    key(field, 0, out);
+    varint(typeof value === "bigint" ? value : BigInt(typeof value === "boolean" ? (value ? 1 : 0) : value), out);
+}
+function message(field, body, out) {
+    key(field, 2, out);
+    varint(BigInt(body.length), out);
+    out.push(...body);
+}
+function decode(buf) {
+    const out = new Map();
+    let i = 0;
+    const rv = () => {
+        let r = 0n;
+        let s = 0n;
+        for (;;) {
+            const b = buf[i++];
+            r |= BigInt(b & 0x7f) << s;
+            if (!(b & 0x80))
+                return r;
+            s += 7n;
+        }
+    };
+    while (i < buf.length) {
+        const k = Number(rv());
+        const field = k >> 3;
+        const wire = k & 7;
+        let val;
+        if (wire === 0)
+            val = rv();
+        else if (wire === 2) {
+            const n = Number(rv());
+            val = buf.subarray(i, i + n);
+            i += n;
+        }
+        else if (wire === 1) {
+            i += 8;
+            continue;
+        }
+        else if (wire === 5) {
+            i += 4;
+            continue;
+        }
+        else
+            break;
+        if (!out.has(field))
+            out.set(field, []);
+        out.get(field).push(val);
+    }
+    return out;
+}
+const sub = (f, n) => {
+    const v = f.get(n)?.[0];
+    return v instanceof Uint8Array ? decode(v) : undefined;
+};
+const num = (f, n) => {
+    const v = f?.get(n)?.slice(-1)[0];
+    return typeof v === "bigint" ? v : undefined;
+};
+// ------------------------------------------------------------ game ids
+/** Steam's 64-bit game id: plain appid for Steam games, shortcut form for non-Steam games. */
+function gameIdFor(appId) {
+    const a = BigInt(appId >>> 0);
+    return appId > 0x7fffffff || appId < 0 ? (a << 32n) | 0x02000000n : a;
+}
+// ------------------------------------------------------------ state
+let lastState = null;
+let reg = null;
+function watchPerfState() {
+    try {
+        reg = SteamClient.System.Perf.RegisterForStateChanges((data) => {
+            try {
+                const st = decode(new Uint8Array(data));
+                const perApp = sub(sub(st, 2) ?? new Map(), 2);
+                const gid = num(st, 4) ?? num(st, 3) ?? 0n;
+                const p = {};
+                for (const [name, field] of FIELDS) {
+                    const v = num(perApp, field);
+                    if (v === undefined)
+                        continue;
+                    p[name] = name === "halfRate" || name === "profileEnabled" ? v !== 0n : Number(BigInt.asIntN(32, v));
+                }
+                lastState = { gameId: gid, perApp: p };
+            }
+            catch (e) {
+                console.error("UltraMax: perf state decode failed", e);
+            }
+        });
+    }
+    catch (e) {
+        console.error("UltraMax: cannot watch perf state", e);
+    }
+    return () => reg?.unregister?.();
+}
+/** Current per-game perf settings if Steam's last state is for this game. */
+function perAppFor(appId) {
+    const s = lastState;
+    return s && s.gameId === gameIdFor(appId) ? { ...s.perApp } : null;
+}
+// ------------------------------------------------------------ writes
+function toBase64(bytes) {
+    let s = "";
+    for (const b of bytes)
+        s += String.fromCharCode(b);
+    return btoa(s);
+}
+function updatePerApp(appId, delta) {
+    const per = [];
+    for (const [name, field] of FIELDS) {
+        const v = delta[name];
+        if (v !== undefined)
+            scalar(field, v, per);
+    }
+    const settings = [];
+    message(2, per, settings);
+    const out = [];
+    scalar(1, gameIdFor(appId), out);
+    message(3, settings, out);
+    return SteamClient.System.Perf.UpdateSettings(toBase64(out));
+}
+const sleep$1 = (ms) => new Promise((r) => setTimeout(r, ms));
+async function getResolution(appId) {
+    try {
+        return (await SteamClient.Apps.GetResolutionOverrideForApp(appId)) || "Default";
+    }
+    catch {
+        return "Default";
+    }
+}
+/** Try each resolution until Steam keeps one. Returns the one that stuck, or null. */
+async function setResolution(appId, candidates) {
+    for (const r of candidates) {
+        try {
+            SteamClient.Apps.SetAppResolutionOverride(appId, r);
+        }
+        catch (e) {
+            console.error("UltraMax: SetAppResolutionOverride failed", e);
+            return null;
+        }
+        for (let i = 0; i < 10; i++) {
+            await sleep$1(150);
+            if ((await getResolution(appId)) === r)
+                return r;
+        }
+    }
+    return null;
+}
+
+const getUpscaler = callable("get_upscaler");
+const setUpEnabled = callable("set_upscaler_enabled");
+const setUpDefault = callable("set_upscaler_default");
+const setUpGame = callable("set_upscaler_game");
+const getPlan = callable("upscaler_plan");
+const reportApplied = callable("upscaler_applied");
+const restoreList = callable("upscaler_restore_list");
+/** Put back Steam's settings for every game UltraMax changed (after turning the upscaler off). */
+async function restoreAllUpscaler() {
+    for (const id of await restoreList())
+        await syncUpscaler(id);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let syncing = Promise.resolve();
+/** Make Steam's settings for `appId` match the backend's plan. Serialized. */
+function syncUpscaler(appId) {
+    syncing = syncing.then(() => doSync(appId)).catch((e) => console.error("UltraMax upscaler sync", e));
+    return syncing;
+}
+async function doSync(appId) {
+    if (!appId)
+        return;
+    const plan = await getPlan(appId);
+    if (plan.action === "none")
+        return;
+    if (plan.action === "restore") {
+        const o = plan.originals;
+        let error = "";
+        try {
+            if ((await setResolution(appId, [o.res || "Default"])) === null)
+                error = "could not restore game resolution";
+            const delta = {};
+            for (const k of ["filter", "scaler", "fsrSharpness", "halfRate"])
+                if (o[k] !== undefined)
+                    delta[k] = o[k];
+            if (Object.keys(delta).length)
+                updatePerApp(appId, delta);
+            await sleep(200);
+            if (o.profileEnabled !== undefined)
+                updatePerApp(appId, { profileEnabled: o.profileEnabled });
+        }
+        catch (e) {
+            error = String(e);
+        }
+        await reportApplied(appId, { restored: !error, error });
+        return;
+    }
+    // apply
+    let originals;
+    if (!plan.have_originals) {
+        const cur = perAppFor(appId);
+        originals = cur
+            ? { res: await getResolution(appId), ...cur }
+            : { res: await getResolution(appId), filter: FILTER.Linear, halfRate: false, profileEnabled: false, guessed: true };
+    }
+    let error = "";
+    let res = null;
+    try {
+        // A per-game profile keeps these changes on this game only.
+        updatePerApp(appId, { profileEnabled: true });
+        await sleep(200);
+        updatePerApp(appId, { filter: FILTER.FSR, fsrSharpness: plan.steam_sharp, halfRate: plan.half_rate });
+        res = await setResolution(appId, plan.res);
+        if (!res)
+            error = `Steam refused ${plan.res.join(" / ")}`;
+    }
+    catch (e) {
+        error = String(e);
+    }
+    await reportApplied(appId, { originals, res, error });
+}
+// ---------------------------------------------------------------- UI
+const pct = (x) => `${x >= 1 ? "+" : ""}${Math.round((x - 1) * 100)}%`;
+function Grid({ rows }) {
+    return (SP_JSX.jsx("div", { style: { display: "grid", gridTemplateColumns: "auto 1fr", columnGap: 10, rowGap: 3, fontSize: 12, width: "100%" }, children: rows.map(([k, v, c]) => (SP_JSX.jsxs(SP_REACT.Fragment, { children: [SP_JSX.jsx("div", { style: { color: "#8b929a" }, children: k }), SP_JSX.jsx("div", { style: { textAlign: "right", color: c ?? "white", fontVariantNumeric: "tabular-nums" }, children: v })] }, k))) }));
+}
+const Note = ({ children, color }) => (SP_JSX.jsx("div", { style: { fontSize: 11, color: color ?? "#8b929a", marginTop: 3 }, children: children }));
+function UpscalerPanel({ appId }) {
+    const [st, setSt] = SP_REACT.useState(null);
+    SP_REACT.useEffect(() => {
+        let alive = true;
+        const load = () => getUpscaler().then((x) => alive && setSt(x));
+        load();
+        const t = setInterval(load, 5000);
+        return () => {
+            alive = false;
+            clearInterval(t);
+        };
+    }, [appId]);
+    if (!st)
+        return null;
+    const change = async (p) => {
+        const x = await p;
+        setSt(x);
+        if (!x.enabled)
+            await restoreAllUpscaler();
+        if (x.app_id) {
+            await syncUpscaler(x.app_id);
+            const y = await getUpscaler();
+            setSt(y);
+            if (y.game?.apply_error)
+                toaster.toast({ title: "UltraMax upscaler", body: y.game.apply_error });
+            else if (y.game?.preset)
+                toaster.toast({ title: "UltraMax upscaler", body: "Sharpness applies now. Restart the game for the new render resolution." });
+        }
+    };
+    const modeOpts = st.modes.filter((m) => m.id !== "off").map((m) => ({ data: m.id, label: m.label }));
+    const gameOpts = [{ data: "default", label: "Use default" }, { data: "off", label: "Off (native)" }, ...modeOpts];
+    const targetOpts = st.targets.map((t) => ({ data: t, label: `${t} FPS` }));
+    const g = st.game;
+    const preset = g?.preset ? st.presets[g.preset] : null;
+    const liveOk = st.live && st.live.filter === "fsr";
+    return (SP_JSX.jsxs(DFL.PanelSection, { title: "Upscaler (UltraScale)", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: "Upscaler", description: st.enabled ? "Renders games below 1280x800, FSR rebuilds the image." : "Off. Games render at native 1280x800.", checked: st.enabled, onChange: (v) => change(setUpEnabled(v)) }) }), st.enabled && (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "Default quality", rgOptions: modeOpts, selectedOption: st.default_mode, onChange: (o) => change(setUpDefault(o.data, st.default_target)) }) }), st.default_mode === "target" && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "Default FPS target", rgOptions: targetOpts, selectedOption: st.default_target, onChange: (o) => change(setUpDefault(st.default_mode, o.data)) }) }))] })), st.enabled && g && (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "This game", rgOptions: gameOpts, selectedOption: g.mode, onChange: (o) => change(setUpGame(o.data, g.target ?? 0, g.half_rate)) }) }), g.active_mode === "target" && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "FPS target for this game", rgOptions: [{ data: 0, label: `Default (${st.default_target})` }, ...targetOpts], selectedOption: g.target ?? 0, onChange: (o) => change(setUpGame(g.mode, o.data, g.half_rate)) }) })), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: "Half-rate shading", description: "Extra ~10-20% in shader-heavy games. Blurs fine textures, so it's off in every preset.", checked: g.half_rate, disabled: !g.preset, onChange: (v) => change(setUpGame(g.mode, g.target ?? 0, v)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs(DFL.Focusable, { style: { width: "100%" }, children: [preset ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(Grid, { rows: [
+                                                ["Render resolution", g.applied_res ?? preset.res[0]],
+                                                ["Pixels rendered", `${Math.round(preset.pixels * 100)}% of native`],
+                                                ["Expected FPS (GPU-bound)", `${pct(preset.est[0])} to ${pct(preset.est[1])}`],
+                                                [
+                                                    "Live scaler",
+                                                    st.live ? `${st.live.filter ?? "?"}${liveOk ? `, sharpness ${st.live.sharpness}/20` : ""}` : "not readable",
+                                                    liveOk ? "#59bf40" : undefined,
+                                                ],
+                                            ] }), SP_JSX.jsx(Note, { children: preset.desc }), st.sharp_user_override && SP_JSX.jsx(Note, { children: "You moved Steam's FSR sharpness slider, so UltraMax left your value." }), g.active_mode === "target" && g.last_auto && SP_JSX.jsxs(Note, { children: ["Target FPS: ", g.last_auto] })] })) : (SP_JSX.jsx(Note, { children: "Native resolution for this game. UltraMax still records its FPS as the baseline for the measured gain below." })), g.apply_error && SP_JSX.jsx(Note, { color: "#ff6b6b", children: g.apply_error })] }) }), g.measured.length > 0 && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs(DFL.Focusable, { style: { width: "100%" }, children: [SP_JSX.jsx("div", { style: { fontSize: 11, letterSpacing: 1, color: "#59bf40", textTransform: "uppercase" }, children: "Measured on this Deck" }), SP_JSX.jsx(Grid, { rows: g.measured.map((m) => [
+                                        `${m.label} (${m.minutes} min)`,
+                                        `${m.fps} fps · 1% ${m.low1}${m.gain ? ` · ${pct(m.gain)}` : ""}`,
+                                        m.gain && m.gain >= 1.45 ? "#59bf40" : undefined,
+                                    ]) }), SP_JSX.jsx(Note, { children: "Gain is vs this game's native sessions. Different scenes skew it, so compare after a few minutes of each." })] }) }))] })), st.enabled && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs(DFL.Focusable, { style: { width: "100%" }, children: [SP_JSX.jsx(Grid, { rows: [["Frame generation (lsfg-vk)", st.framegen.installed ? "installed" : "not installed", st.framegen.installed ? "#59bf40" : undefined]] }), SP_JSX.jsxs(Note, { children: [st.framegen.note, " Doubles shown frames but adds latency and some ghosting, so it isn't part of the presets."] })] }) }))] }));
+}
+
 const getState = callable("get_state");
 const setEnabled = callable("set_enabled");
 const setDefaultMode = callable("set_default_mode");
@@ -164,9 +471,19 @@ function currentApp() {
         return { id: 0, name: "" };
     return { id: Number(app.appid) || 0, name: app.display_name || "" };
 }
+let lastAppId = 0;
 async function reportRunningApp() {
     const a = currentApp();
     await setRunningApp(a.id, a.name);
+    // Bring Steam's upscaler settings in line for the game that started, and
+    // for the one that just exited (its Target-FPS step lands at exit, so the
+    // next launch picks up the new render resolution).
+    const exited = lastAppId && lastAppId !== a.id ? lastAppId : 0;
+    lastAppId = a.id;
+    if (a.id)
+        await syncUpscaler(a.id);
+    if (exited)
+        setTimeout(() => syncUpscaler(exited), 2500);
 }
 // ---------------------------------------------------------------- formatting
 const f = (v, digits = 0, unit = "") => v === null || v === undefined || Number.isNaN(v) ? "–" : `${Number(v).toFixed(digits)}${unit}`;
@@ -239,10 +556,10 @@ function Content() {
                                         ["Game is", m.auto.bound],
                                         ["CPU cap", `${m.auto.cpu_cap_mhz} / ${m.auto.cpu_max_mhz} MHz`],
                                         ["GPU pinned", m.auto.gpu_pinned ? "yes (stock max)" : "no (auto)"],
-                                    ] }), SP_JSX.jsx("div", { style: { fontSize: 11, color: "#8b929a", marginTop: 3 }, children: m.auto.last_action })] }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => setShowTweaks(!showTweaks), children: showTweaks ? "Hide tweak details" : "Show tweak details" }) }), showTweaks && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Focusable, { style: { fontSize: 12 }, children: st.tweaks.map((t) => (SP_JSX.jsxs("div", { style: { marginBottom: 6 }, children: [SP_JSX.jsxs("div", { style: { color: t.applied ? "#59bf40" : t.available ? "white" : "#8b929a" }, children: [t.applied ? "● " : "○ ", t.label, " ", t.detail && `(${t.detail})`, " ", !t.available && "(not supported here)"] }), SP_JSX.jsx("div", { style: { color: "#8b929a" }, children: t.desc })] }, t.id))) }) })), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => update(revertNow()), children: "Revert everything to stock" }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => {
+                                    ] }), SP_JSX.jsx("div", { style: { fontSize: 11, color: "#8b929a", marginTop: 3 }, children: m.auto.last_action })] }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => setShowTweaks(!showTweaks), children: showTweaks ? "Hide tweak details" : "Show tweak details" }) }), showTweaks && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Focusable, { style: { fontSize: 12 }, children: st.tweaks.map((t) => (SP_JSX.jsxs("div", { style: { marginBottom: 6 }, children: [SP_JSX.jsxs("div", { style: { color: t.applied ? "#59bf40" : t.available ? "white" : "#8b929a" }, children: [t.applied ? "● " : "○ ", t.label, " ", t.detail && `(${t.detail})`, " ", !t.available && "(not supported here)"] }), SP_JSX.jsx("div", { style: { color: "#8b929a" }, children: t.desc })] }, t.id))) }) })), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => update(revertNow().then(async (x) => (await restoreAllUpscaler(), x))), children: "Revert everything to stock" }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => {
                                 DFL.Navigation.CloseSideMenus();
                                 DFL.Navigation.Navigate(LOGS_ROUTE);
-                            }, children: "Open error & crash logs" }) })] }), SP_JSX.jsx(DFL.PanelSection, { title: "Live stats", children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Focusable, { style: { width: "100%" }, children: m ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(Sub, { title: "Frame rate" }), SP_JSX.jsx(StatGrid, { rows: st.app_id
+                            }, children: "Open error & crash logs" }) })] }), SP_JSX.jsx(UpscalerPanel, { appId: st.app_id }), SP_JSX.jsx(DFL.PanelSection, { title: "Live stats", children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Focusable, { style: { width: "100%" }, children: m ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(Sub, { title: "Frame rate" }), SP_JSX.jsx(StatGrid, { rows: st.app_id
                                         ? m.fps_available === false
                                             ? [["FPS", "unavailable"]]
                                             : [
@@ -279,6 +596,7 @@ var index = definePlugin(() => {
     // Track game start/stop even while the menu is closed, so per-game
     // profiles apply on launch and the Deck goes back to stock on exit.
     let reg = null;
+    const unwatchPerf = watchPerfState();
     try {
         reg = SteamClient.GameSessions.RegisterForAppLifetimeNotifications(() => {
             setTimeout(reportRunningApp, 1500);
@@ -302,6 +620,7 @@ var index = definePlugin(() => {
             reg?.unregister?.();
             removeEventListener("ultramax_safety", safetyListener);
             routerHook.removeRoute(LOGS_ROUTE);
+            unwatchPerf();
         },
     };
 });
