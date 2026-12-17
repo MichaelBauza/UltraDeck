@@ -228,6 +228,7 @@ class Plugin:
             "errors": self.last_errors,
             "auto": self.auto.status() if self.active_mode == "auto" else None,
             "safety": self._safety_status(),
+            "version": _local_version() or self.updater.current,
         }
 
     def _safety_status(self):

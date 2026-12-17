@@ -30,6 +30,7 @@ type State = {
   presets: Preset[];
   tweaks: Tweak[];
   errors: string[];
+  version?: string;
 };
 type Metrics = Record<string, any>;
 
@@ -567,6 +568,11 @@ function Content() {
       <ErrorBoundary where="updates">
         <UpdatesSection />
       </ErrorBoundary>
+
+      <div style={{ textAlign: "center", fontSize: 11, color: "#8b929a", padding: "8px 0 14px" }}>
+        UltraMax v{st.version ?? "?"}
+        {SAFE_MODE ? " · safe mode" : ""}
+      </div>
     </>
   );
 }

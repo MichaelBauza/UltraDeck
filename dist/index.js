@@ -637,7 +637,7 @@ function Content() {
                                         ["Charge", `${f(m.bat_pct, 0, "%")} ${m.bat_status ? `(${m.bat_status})` : ""}`],
                                         ["Draw", f(m.bat_watts, 1, " W")],
                                         ["Time left", m.bat_minutes ? `${Math.floor(m.bat_minutes / 60)}h ${m.bat_minutes % 60}m` : "–"],
-                                    ] })] })) : ("Reading sensors…") }) }) }), SP_JSX.jsx(ErrorBoundary, { where: "updates", children: SP_JSX.jsx(UpdatesSection, {}) })] }));
+                                    ] })] })) : ("Reading sensors…") }) }) }), SP_JSX.jsx(ErrorBoundary, { where: "updates", children: SP_JSX.jsx(UpdatesSection, {}) }), SP_JSX.jsxs("div", { style: { textAlign: "center", fontSize: 11, color: "#8b929a", padding: "8px 0 14px" }, children: ["UltraMax v", st.version ?? "?", SAFE_MODE ? " · safe mode" : ""] })] }));
 }
 var index = definePlugin(() => {
     // Track game start/stop even while the menu is closed, so per-game
