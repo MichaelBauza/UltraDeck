@@ -1,0 +1,11 @@
+{
+  "name": "UltraMax",
+  "author": "MichaelBauza",
+  "flags": ["root"],
+  "api_version": 1,
+  "publish": {
+    "tags": ["performance", "root", "monitoring"],
+    "description": "Performance tuning for Steam Deck OLED (stock limits only) with per-game profiles and a live stats panel.",
+    "image": ""
+  }
+}

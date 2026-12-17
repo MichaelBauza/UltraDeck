@@ -1,0 +1,4 @@
+#!/bin/bash
+# Command-line control without the UI:  ultramax status | apply smooth|max | revert
+exec sudo ULTRAMAX_STATE="$HOME/homebrew/settings/UltraMax/state.json" \
+  python3 "$HOME/homebrew/plugins/UltraMax/py_modules/ultramax/tuning.py" "$@"
