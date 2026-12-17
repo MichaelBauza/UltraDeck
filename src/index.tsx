@@ -66,6 +66,46 @@ const checkUpdate = callable<[boolean], UpdateInfo>("check_update");
 const installUpdate = callable<[], { ok: boolean; version?: string; error?: string }>("install_update");
 const rollbackUpdate = callable<[], { ok: boolean; version?: string; error?: string }>("rollback_update");
 
+type DiagRow = { label: string; ok: boolean | null; detail: string };
+const getDiagnostics = callable<[boolean], DiagRow[]>("get_diagnostics");
+
+function DiagnosticsSection() {
+  const [rows, setRows] = useState<DiagRow[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const run = () => {
+    setBusy(true);
+    getDiagnostics(SAFE_MODE)
+      .then(setRows)
+      .catch((e) => setRows([{ label: "Diagnostics failed", ok: false, detail: String(e) }]))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <PanelSection title="Is it working?">
+      <PanelSectionRow>
+        <ButtonItem layout="below" onClick={run} disabled={busy}>
+          {busy ? "Checking…" : rows ? "Run diagnostics again" : "Run diagnostics"}
+        </ButtonItem>
+      </PanelSectionRow>
+      {rows ? (
+        <PanelSectionRow>
+          <Focusable style={{ fontSize: 12, width: "100%" }}>
+            {rows.map((r) => (
+              <div key={r.label} style={{ marginBottom: 5 }}>
+                <span style={{ color: r.ok === true ? "#59bf40" : r.ok === false ? "#ff6b6b" : "#8b929a" }}>
+                  {r.ok === true ? "✓ " : r.ok === false ? "✗ " : "• "}
+                </span>
+                <span>{r.label}</span>
+                <div style={{ color: "#8b929a", fontSize: 11, marginLeft: 14 }}>{r.detail}</div>
+              </div>
+            ))}
+            <div style={{ color: "#8b929a", fontSize: 11 }}>Also saved to the error log.</div>
+          </Focusable>
+        </PanelSectionRow>
+      ) : null}
+    </PanelSection>
+  );
+}
+
 function UpdatesSection() {
   const [info, setInfo] = useState<UpdateInfo | null>(null);
   const [busy, setBusy] = useState<string>("");
@@ -270,7 +310,12 @@ function LogsPage() {
 }
 
 function currentApp(): { id: number; name: string } {
-  const app = (Router as any).MainRunningApp;
+  let app: any = null;
+  try {
+    app = (Router as any)?.MainRunningApp ?? (window as any).SteamUIStore?.MainRunningApp ?? null;
+  } catch (e) {
+    app = null;
+  }
   if (!app) return { id: 0, name: "" };
   return { id: Number(app.appid) || 0, name: app.display_name || "" };
 }
@@ -564,6 +609,10 @@ function Content() {
           </Focusable>
         </PanelSectionRow>
       </PanelSection>
+
+      <ErrorBoundary where="diagnostics">
+        <DiagnosticsSection />
+      </ErrorBoundary>
 
       <ErrorBoundary where="updates">
         <UpdatesSection />

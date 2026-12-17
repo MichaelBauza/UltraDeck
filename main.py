@@ -80,6 +80,9 @@ class Plugin:
         self.fps = FpsMonitor(decky.logger)
         self.app_id = 0
         self.app_name = ""
+        self.ui_app_id = 0        # what the Steam UI reported
+        self.gs_app_id = 0        # what gamescope says is focused
+        self.app_source = "none"
         self.last_errors = []
         self.active_mode = "off"
         self.auto = AutoController(self.tuner, self.fps, lambda: self.app_id, decky.logger)
@@ -177,6 +180,19 @@ class Plugin:
                 except (OSError, ValueError):
                     pass
                 self.health = read_health()
+                if n % 3 == 0:
+                    fa = await asyncio.get_event_loop().run_in_executor(None, self._poll_gamescope_app)
+                    if fa is not None and fa != 769:  # 769 = Steam's own UI/overlay: keep the last game
+                        self._gs_ui_since = None
+                        if fa != self.gs_app_id:
+                            self.gs_app_id = fa
+                            await self._resolve_app()
+                    elif fa == 769 and self.gs_app_id:
+                        # Steam UI focused for 30 s straight: the game has most likely exited.
+                        self._gs_ui_since = getattr(self, "_gs_ui_since", None) or now
+                        if now - self._gs_ui_since >= 30:
+                            self.gs_app_id, self._gs_ui_since = 0, None
+                            await self._resolve_app()
                 before = self.guard.level
                 after = self.guard.update(self.health, now)
                 n += 1
@@ -272,12 +288,43 @@ class Plugin:
 
     @crashlog.guarded("set_running_app")
     async def set_running_app(self, app_id: int, name: str):
-        app_id = int(app_id or 0)
-        if app_id != self.app_id:
-            self.app_id, self.app_name = app_id, name or ""
-            decky.logger.info(f"running app -> {app_id} {name}")
-            await self._apply()
+        new = int(app_id or 0)
+        if self.ui_app_id and not new:
+            self.gs_app_id = 0  # the UI saw the game exit; drop any stale gamescope id
+        self.ui_app_id = new
+        if self.ui_app_id:
+            self.app_name = name or self.app_name
+        await self._resolve_app()
         return True
+
+    async def _resolve_app(self):
+        """Game detection from two sources: the Steam UI (preferred) and
+        gamescope's focused app (fallback when the UI reports nothing)."""
+        if self.ui_app_id:
+            app, src = self.ui_app_id, "Steam UI"
+        elif self.gs_app_id:
+            app, src = self.gs_app_id, "gamescope"
+        else:
+            app, src = 0, "none"
+        if app != self.app_id:
+            self.app_id, self.app_source = app, src
+            if not app:
+                self.app_name = ""
+            decky.logger.info(f"running app -> {app} ({src}) {self.app_name}")
+            await self._apply()
+        else:
+            self.app_source = src
+
+    def _poll_gamescope_app(self):
+        try:
+            from ultramax.gamescope_x11 import read_scaler
+            r = read_scaler()
+        except Exception:  # noqa: BLE001
+            return None
+        if not r:
+            return None
+        fa = r.get("focused_app") or 0
+        return fa
 
     @crashlog.guarded("revert_now")
     async def revert_now(self):
@@ -301,6 +348,73 @@ class Plugin:
         return m
 
     # ------------------------------------------------------------ logs
+
+    # ------------------------------------------------------------ diagnostics
+
+    async def get_diagnostics(self, safe_mode: bool = False):
+        from ultramax.tuning import _read, find_gpu_device, is_supported_device
+        rows = []
+
+        def add(label, ok, detail):
+            rows.append({"label": label, "ok": ok, "detail": detail})
+
+        board = _read("/sys/class/dmi/id/board_name") or "?"
+        add("Steam Deck detected", is_supported_device(), f"board {board} ({'OLED' if board == 'Galileo' else 'LCD' if board == 'Jupiter' else 'unknown'})")
+        add("UltraMax switched on", self.settings["enabled"], "" if self.settings["enabled"] else "turn on the UltraMax switch")
+        add("Game detected", bool(self.app_id),
+            f"app {self.app_id} via {self.app_source}" if self.app_id else "no running game seen; tuning only applies while a game runs")
+        prof = self.settings["profiles"].get(str(self.app_id), {}).get("mode", "default")
+        wanted = self.settings["default_mode"] if prof == "default" else prof
+        why = []
+        if self.guard.level != "ok":
+            why.append(f"thermal guard: {self.guard.reason}")
+        if not getattr(self, "guardian_ok", False):
+            why.append("safety guardian not running, so only Smooth is allowed")
+        if safe_mode:
+            why.append("safe mode (upscaler and Steam hooks paused)")
+        add("Mode", self.active_mode == wanted or not self.app_id or not self.settings["enabled"],
+            f"wanted {wanted}, active {self.active_mode}" + (f" ({'; '.join(why)})" if why else ""))
+        add("Safety guardian running", bool(getattr(self, "guardian_ok", False)), "journalctl -u ultramax-guardian for details")
+        add("Thermal guard", self.guard.level == "ok", self.guard.reason or "ok")
+
+        applied = self.tuner.applied()
+        add("Tweaks applied now", bool(applied), ", ".join(applied) if applied else "none (Deck is at stock)")
+        if self.last_errors:
+            add("Tweak errors", False, "; ".join(self.last_errors))
+
+        # live read-back of what the kernel actually has
+        pol = "/sys/devices/system/cpu/cpufreq/policy0"
+        gov, maxf = _read(f"{pol}/scaling_governor"), _read(f"{pol}/scaling_max_freq")
+        add("CPU governor / max clock", None, f"{gov} / {int(maxf) // 1000 if maxf and maxf.isdigit() else '?'} MHz")
+        g = find_gpu_device()
+        if g:
+            lvl = _read(os.path.join(g, "power_dpm_force_performance_level"))
+            cur = [l for l in (_read(os.path.join(g, "pp_dpm_sclk")) or "").splitlines() if l.strip().endswith("*")]
+            add("GPU clock mode", None, f"{lvl}" + (f", now {cur[0].split(':', 1)[1].replace('*', '').strip()}" if cur else ""))
+        else:
+            add("GPU found", False, "amdgpu device not found")
+        add("Memory tuning", None, f"swappiness {_read('/proc/sys/vm/swappiness')}, THP {_read('/sys/kernel/mm/transparent_hugepage/enabled')}")
+
+        # is the game simply capped?
+        m = self.metrics.read()
+        fs = self.fps.stats() if self.app_id else {}
+        fps, gpu = fs.get("fps"), m.get("gpu_load")
+        if self.app_id and fs.get("fps_available") is False:
+            add("FPS counter", False, fs.get("fps_error") or "unavailable")
+        if fps:
+            cap = next((c for c in (90, 60, 45, 40, 30) if abs(fps - c) <= c * 0.03), None)
+            if cap and (gpu is None or gpu < 85):
+                add("Frame limit", False, f"game sits at {fps:.0f} FPS with the GPU only {gpu:.0f}% busy: it's capped (Steam frame limit, "
+                    f"refresh rate or in-game V-sync). Tuning can't go past a cap; raise or turn off the limit to see gains.")
+            elif gpu is not None and gpu >= 90:
+                add("Bottleneck", None, f"GPU-bound ({gpu:.0f}% busy at {fps:.0f} FPS): Auto shifts power to the GPU, gains are usually a few %")
+            else:
+                add("Bottleneck", None, f"{fps:.0f} FPS, GPU {gpu if gpu is not None else '?'}% busy")
+        a = self.auto.status() if self.active_mode == "auto" else None
+        if a:
+            add("Auto controller", None, f"{a['bound']}, CPU cap {a['cpu_cap_mhz']} MHz, GPU pinned {a['gpu_pinned']}: {a['last_action']}")
+        crashlog.event("info", "diagnostics: " + " | ".join(f"{r['label']}={r['detail']}" for r in rows))
+        return rows
 
     # ------------------------------------------------------------ updates
 

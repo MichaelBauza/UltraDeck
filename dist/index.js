@@ -412,6 +412,19 @@ const exitSafeMode = callable("exit_safe_mode");
 const checkUpdate = callable("check_update");
 const installUpdate = callable("install_update");
 const rollbackUpdate = callable("rollback_update");
+const getDiagnostics = callable("get_diagnostics");
+function DiagnosticsSection() {
+    const [rows, setRows] = SP_REACT.useState(null);
+    const [busy, setBusy] = SP_REACT.useState(false);
+    const run = () => {
+        setBusy(true);
+        getDiagnostics(SAFE_MODE)
+            .then(setRows)
+            .catch((e) => setRows([{ label: "Diagnostics failed", ok: false, detail: String(e) }]))
+            .finally(() => setBusy(false));
+    };
+    return (SP_JSX.jsxs(DFL.PanelSection, { title: "Is it working?", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: run, disabled: busy, children: busy ? "Checking…" : rows ? "Run diagnostics again" : "Run diagnostics" }) }), rows ? (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs(DFL.Focusable, { style: { fontSize: 12, width: "100%" }, children: [rows.map((r) => (SP_JSX.jsxs("div", { style: { marginBottom: 5 }, children: [SP_JSX.jsx("span", { style: { color: r.ok === true ? "#59bf40" : r.ok === false ? "#ff6b6b" : "#8b929a" }, children: r.ok === true ? "✓ " : r.ok === false ? "✗ " : "• " }), SP_JSX.jsx("span", { children: r.label }), SP_JSX.jsx("div", { style: { color: "#8b929a", fontSize: 11, marginLeft: 14 }, children: r.detail })] }, r.label))), SP_JSX.jsx("div", { style: { color: "#8b929a", fontSize: 11 }, children: "Also saved to the error log." })] }) })) : null] }));
+}
 function UpdatesSection() {
     const [info, setInfo] = SP_REACT.useState(null);
     const [busy, setBusy] = SP_REACT.useState("");
@@ -511,7 +524,13 @@ function LogsPage() {
                             }, children: [SP_JSX.jsx("div", { style: { color: f.name.startsWith("crash-") ? "#ffb84d" : "white" }, children: f.name }), SP_JSX.jsxs("div", { style: { fontSize: 11, color: "#8b929a" }, children: [new Date(f.mtime * 1000).toLocaleString(), " \u00B7 ", fmtSize(f.size)] })] }, f.name))) }), SP_JSX.jsxs(DFL.Focusable, { style: { flex: 1, overflowY: "auto", background: "#0e141b", borderRadius: 4, padding: 8 }, onActivate: () => { }, children: [truncated ? SP_JSX.jsx("div", { style: { color: "#ffb84d", fontSize: 11 }, children: "Showing the last 200 KB of this file." }) : null, SP_JSX.jsx("pre", { style: { margin: 0, fontSize: 11, whiteSpace: "pre-wrap", wordBreak: "break-word" }, children: text })] })] })] }));
 }
 function currentApp() {
-    const app = DFL.Router.MainRunningApp;
+    let app = null;
+    try {
+        app = DFL.Router?.MainRunningApp ?? window.SteamUIStore?.MainRunningApp ?? null;
+    }
+    catch (e) {
+        app = null;
+    }
     if (!app)
         return { id: 0, name: "" };
     return { id: Number(app.appid) || 0, name: app.display_name || "" };
@@ -637,7 +656,7 @@ function Content() {
                                         ["Charge", `${f(m.bat_pct, 0, "%")} ${m.bat_status ? `(${m.bat_status})` : ""}`],
                                         ["Draw", f(m.bat_watts, 1, " W")],
                                         ["Time left", m.bat_minutes ? `${Math.floor(m.bat_minutes / 60)}h ${m.bat_minutes % 60}m` : "–"],
-                                    ] })] })) : ("Reading sensors…") }) }) }), SP_JSX.jsx(ErrorBoundary, { where: "updates", children: SP_JSX.jsx(UpdatesSection, {}) }), SP_JSX.jsxs("div", { style: { textAlign: "center", fontSize: 11, color: "#8b929a", padding: "8px 0 14px" }, children: ["UltraMax v", st.version ?? "?", SAFE_MODE ? " · safe mode" : ""] })] }));
+                                    ] })] })) : ("Reading sensors…") }) }) }), SP_JSX.jsx(ErrorBoundary, { where: "diagnostics", children: SP_JSX.jsx(DiagnosticsSection, {}) }), SP_JSX.jsx(ErrorBoundary, { where: "updates", children: SP_JSX.jsx(UpdatesSection, {}) }), SP_JSX.jsxs("div", { style: { textAlign: "center", fontSize: 11, color: "#8b929a", padding: "8px 0 14px" }, children: ["UltraMax v", st.version ?? "?", SAFE_MODE ? " · safe mode" : ""] })] }));
 }
 var index = definePlugin(() => {
     // Track game start/stop even while the menu is closed, so per-game

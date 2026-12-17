@@ -174,6 +174,26 @@ quality sweep are in [UPSCALER.md](UPSCALER.md).
 FPS comes from gamescope's per-app frame statistics, which need Gaming Mode on a recent SteamOS (3.7+).
 On older builds the FPS row shows "unavailable" and everything else still works.
 
+## Troubleshooting: "I don't see any FPS change"
+
+In Gaming Mode, start the game, open UltraMax and press **Run diagnostics** (in "Is it working?"). It checks,
+live, everything that can make UltraMax do nothing:
+- Is the switch on, and was the game detected? Tuning only runs while a game is running.
+- Was the mode downgraded? This happens when the safety guardian isn't running or the thermal guard stepped in.
+- What does the kernel actually show right now (CPU governor and max clock, GPU clock mode, memory settings)?
+- **Is the game capped?** If it sits at 90/60/45/30 FPS with the GPU not fully busy, a frame limit or V-sync is
+  holding it there. No tuning can go past a cap. Raise or turn off Steam's frame limit (Quick Access >
+  Performance) to see the difference.
+
+Also keep in mind that *Smooth* mode mostly reduces stutter (better 1% lows) rather than raising average FPS.
+*Auto* raises FPS mainly in GPU-heavy games running into the 15 W limit, and it needs about 10-20 seconds of
+gameplay before it starts shifting power.
+
+From Konsole (Desktop Mode, or while a game runs over SSH):
+```bash
+~/homebrew/plugins/UltraMax/ultramax status; cat /sys/class/dmi/id/board_name; systemctl is-active ultramax-guardian; cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor /sys/class/drm/card*/device/power_dpm_force_performance_level 2>/dev/null; tail -n 30 ~/homebrew/logs/UltraMax/crash/errors.log
+```
+
 ## Troubleshooting: Decky disappeared from the side panel
 
 If the Decky (plug) tab is missing from the Quick Access menu after installing or updating UltraMax, switch
