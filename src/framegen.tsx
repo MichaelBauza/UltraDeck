@@ -64,7 +64,19 @@ export function FrameGenPanel({ appId }: { appId: number }) {
             </>
           )}
           {st.ready && st.decky_plugin && (
-            <Note color="#59bf40">lsfg-vk is ready and managed by the {st.decky_plugin} plugin. Change its settings there.</Note>
+            <>
+              <Note color="#59bf40">
+                Ready: lsfg-vk and Lossless Scaling are installed, managed by the {st.decky_plugin} plugin.
+              </Note>
+              <Note>
+                To use it in a game: open the {st.decky_plugin} plugin, set the multiplier (2x is best), press Copy Launch
+                Option, then paste it into the game's Properties &gt; General &gt; Launch Options and restart the game. Cap
+                the game at 45 FPS in Steam's Performance menu for an even 90.
+              </Note>
+            </>
+          )}
+          {!st.ready && st.decky_plugin && !st.layer && (
+            <Note>The {st.decky_plugin} plugin is installed: use its Install lsfg-vk button.</Note>
           )}
         </Focusable>
       </PanelSectionRow>

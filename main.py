@@ -447,6 +447,14 @@ class Plugin:
             except Exception as e:  # noqa: BLE001
                 lines = [f"probe failed: {e}"]
             add("gamescope X11 probe", None, " · ".join(lines))
+        try:
+            fgst = framegen.status()
+            add("Frame generation (lsfg-vk)", fgst["ready"] or None,
+                f"layer: {fgst['layer'] or 'not found'} · Lossless Scaling: {fgst['dll'] or 'not found'} · "
+                f"Decky plugin: {fgst['decky_plugin'] or 'none'} · config: {fgst['conf'] or 'none'} · "
+                f"checked: {', '.join(fgst['checked'])}")
+        except Exception as e:  # noqa: BLE001
+            add("Frame generation (lsfg-vk)", None, f"check failed: {e}")
         a = self.auto.status() if self.active_mode == "auto" else None
         if a:
             add("Auto controller", None, f"{a['bound']}, CPU cap {a['cpu_cap_mhz']} MHz, GPU pinned {a['gpu_pinned']}: {a['last_action']}")
