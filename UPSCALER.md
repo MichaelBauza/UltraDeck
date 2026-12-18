@@ -135,6 +135,23 @@ Real games add their own TAA blur or aliasing. Re-run it with
 - `tools/quality_sweep.py`: the offline quality sweep
 - `tests/test_upscale.py`: unit tests (`python3 -m unittest discover -s tests`)
 
+## If FPS goes down instead of up
+
+That means the game is still rendering at 1280x800, so you pay for the
+upscaling pass without the speed-up. The panel's **Game really renders at** row
+reads the game's own window size, so you can check this directly.
+
+- Since v1.3.2, UltraMax turns on Steam's per-game switch **Set resolution for
+  internal and external display**. Without it, Steam applies Game Resolution
+  only when the Deck is docked. This was the cause of the first real-Deck report
+  (40 FPS off, 37 on).
+- Restart the game after any preset change, because the resolution is set when
+  the game launches.
+- If Steam offers 960x600 but the game still renders at 1280x800, the game picks
+  its own size. In its graphics settings, set Display mode to Borderless or
+  Windowed fullscreen and Resolution to 960x600 (or the closest option), then
+  restart. If the game has a render-scale slider, about 75% does the same job.
+
 ## Not yet verified on hardware
 
 - That Steam accepts 1152x720, 1024x640, 960x600 and 800x500 as Game Resolution

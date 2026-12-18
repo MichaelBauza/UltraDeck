@@ -117,6 +117,33 @@ def next_level(level, avg_fps, gpu_busy, target):
     return level, f"{avg_fps:.0f} FPS vs target {target}: staying"
 
 
+def render_verdict(preset_res, size):
+    """Did the lower render resolution really take? (pure, unit-tested)
+
+    size: game_render_size() result. Returns (status, message).
+    """
+    if not preset_res:
+        return "native", ""
+    if not size:
+        return "unknown", "Can't see the game's window yet. Play for a moment, then check again."
+    pw, ph = (int(v) for v in preset_res.split("x"))
+    ww, wh = size["window"]
+    ow, oh = size.get("output") or (0, 0)
+    if ww * wh <= pw * ph * 1.05:
+        return "ok", f"Game renders at {ww}x{wh}. Upscaling is working."
+    if ow * oh and ow * oh <= pw * ph * 1.05:
+        return "game_ignores", (
+            f"Steam gives the game {ow}x{oh}, but it still renders at {ww}x{wh}, so you pay for upscaling "
+            f"without the speed-up. In the game's graphics settings set Display mode to Borderless or Windowed "
+            f"fullscreen and Resolution to {pw}x{ph} (or the closest 16:10 option), then restart the game."
+        )
+    return "not_applied", (
+        f"The game still renders at {ww}x{wh}. Restart the game so Steam's new resolution takes effect. "
+        f"If it stays at {ww}x{wh}, open the game's Properties > General and check that Game Resolution is "
+        f"{pw}x{ph} and \"Set resolution for internal and external display\" is on."
+    )
+
+
 def framegen_status():
     """Detect lsfg-vk (Lossless Scaling frame generation Vulkan layer)."""
     home = "/home/deck"
@@ -216,6 +243,9 @@ class UpscaleStore:
         g = self.game(app_id)
         if report.get("originals") and not g.get("originals"):
             g["originals"] = report["originals"]  # first touch only: true Steam originals
+        o = g.get("originals")
+        if o is not None and "internalOverride" not in o and isinstance(report.get("internal_original"), bool):
+            o["internalOverride"] = report["internal_original"]
         if report.get("restored"):
             g.pop("originals", None)
             g["applied_res"] = None

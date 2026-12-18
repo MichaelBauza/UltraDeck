@@ -427,6 +427,9 @@ class Plugin:
             sc = None
         add("Live scaler readable", bool(sc), f"filter {sc.get('filter')}, sharpness {sc.get('sharpness')}" if sc
             else "couldn't read gamescope's scaler; the upscaler can't confirm FSR is active")
+        if self.app_id and self.upscale.preset_for(self.app_id):
+            rc = self._render_check(self.app_id, self.upscale.preset_for(self.app_id))
+            add("Upscaler render size", rc["status"] == "ok" if rc["status"] != "unknown" else None, rc["message"])
         a = self.auto.status() if self.active_mode == "auto" else None
         if a:
             add("Auto controller", None, f"{a['bound']}, CPU cap {a['cpu_cap_mhz']} MHz, GPU pinned {a['gpu_pinned']}: {a['last_action']}")
@@ -561,8 +564,30 @@ class Plugin:
                 "measured": up.measured(app),
             },
             "live": upscale.live_scaler(),
+            "render": self._render_check(app, preset),
             "sharp_user_override": self.recorder.sharp_user_override,
             "framegen": upscale.framegen_status(),
+        }
+
+    def _render_check(self, app, preset):
+        if not app:
+            return None
+        size = None
+        try:
+            from ultramax.gamescope_x11 import game_render_size
+            size = game_render_size(app)
+        except Exception:  # noqa: BLE001
+            size = None
+        res = None
+        if preset:
+            g = self.upscale.game(app)
+            res = g.get("applied_res") or upscale.PRESETS[preset]["res"][0]
+        status, msg = upscale.render_verdict(res, size)
+        return {
+            "status": status,
+            "message": msg,
+            "window": "x".join(map(str, size["window"])) if size else None,
+            "output": "x".join(map(str, size["output"])) if size and size.get("output") else None,
         }
 
     @crashlog.guarded("set_upscaler_enabled")

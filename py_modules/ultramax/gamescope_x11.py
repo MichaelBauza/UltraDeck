@@ -178,3 +178,95 @@ def write_sharpness(value):
         return True
     finally:
         x.XCloseDisplay(d)
+
+
+# ------------------------------------------------------------ render-size check
+#
+# Steam's Game Resolution override works by sizing the game's Xwayland output.
+# Reading the game's own window (tagged STEAM_GAME=<appid>) and its display's
+# root size tells us what the game really renders at, so the panel can say
+# "the game is still at 1280x800" instead of trusting Steam's setting.
+
+
+def _setup_tree(x):
+    if getattr(x, "_um_tree", False):
+        return
+    x.XQueryTree.argtypes = [
+        ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)), ctypes.POINTER(ctypes.c_uint),
+    ]
+    x.XGetGeometry.argtypes = [
+        ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
+        ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
+    ]
+    x._um_tree = True
+
+
+def _children(x, d, w):
+    root, parent = ctypes.c_ulong(), ctypes.c_ulong()
+    kids = ctypes.POINTER(ctypes.c_ulong)()
+    n = ctypes.c_uint()
+    if not x.XQueryTree(d, w, ctypes.byref(root), ctypes.byref(parent), ctypes.byref(kids), ctypes.byref(n)):
+        return []
+    try:
+        return [kids[i] for i in range(n.value)]
+    finally:
+        if kids:
+            x.XFree(kids)
+
+
+def _size(x, d, w):
+    r = ctypes.c_ulong()
+    xx, yy = ctypes.c_int(), ctypes.c_int()
+    wd, ht, bw, dp = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
+    if not x.XGetGeometry(d, w, ctypes.byref(r), ctypes.byref(xx), ctypes.byref(yy), ctypes.byref(wd),
+                          ctypes.byref(ht), ctypes.byref(bw), ctypes.byref(dp)):
+        return None
+    return wd.value, ht.value
+
+
+def game_render_size(app_id):
+    """{'window': (w, h), 'output': (w, h), 'display': ':1'} for the game's
+    biggest STEAM_GAME-tagged window, or None if it can't be found."""
+    app_id = int(app_id or 0)
+    if not app_id:
+        return None
+    try:
+        x = _x()
+    except OSError:
+        return None
+    _setup_tree(x)
+    best = None
+    auths = _auth_candidates()
+    for disp in _candidate_displays():
+        d = None
+        for auth in auths:
+            if auth:
+                os.environ["XAUTHORITY"] = auth
+            else:
+                os.environ.pop("XAUTHORITY", None)
+            d = x.XOpenDisplay(disp.encode())
+            if d:
+                break
+        if not d:
+            continue
+        try:
+            root = x.XDefaultRootWindow(d)
+            out = _size(x, d, root)
+            level = _children(x, d, root)
+            for depth in range(3):
+                nxt = []
+                for w in level:
+                    if _get(d, w, "STEAM_GAME") == app_id:
+                        sz = _size(x, d, w)
+                        if sz and sz[0] * sz[1] > 64 * 64 and (
+                            not best or sz[0] * sz[1] > best["window"][0] * best["window"][1]
+                        ):
+                            best = {"window": sz, "output": out, "display": disp}
+                    elif depth < 2:
+                        nxt.extend(_children(x, d, w))
+                level = nxt
+        finally:
+            x.XCloseDisplay(d)
+    return best

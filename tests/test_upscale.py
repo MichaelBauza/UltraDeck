@@ -119,6 +119,34 @@ class Recorder(unittest.TestCase):
         self.assertEqual(store.game(7)["level"], upscale.LADDER.index("balanced"))
 
 
+class RenderVerdict(unittest.TestCase):
+    def test_ok_when_game_renders_low(self):
+        st, _ = upscale.render_verdict("960x600", {"window": (960, 600), "output": (960, 600)})
+        self.assertEqual(st, "ok")
+
+    def test_game_ignores_output_size(self):
+        st, msg = upscale.render_verdict("960x600", {"window": (1280, 800), "output": (960, 600)})
+        self.assertEqual(st, "game_ignores")
+        self.assertIn("Borderless", msg)
+
+    def test_override_not_applied(self):
+        st, msg = upscale.render_verdict("960x600", {"window": (1280, 800), "output": (1280, 800)})
+        self.assertEqual(st, "not_applied")
+        self.assertIn("internal and external", msg)
+
+    def test_unknown_and_native(self):
+        self.assertEqual(upscale.render_verdict("960x600", None)[0], "unknown")
+        self.assertEqual(upscale.render_verdict(None, None)[0], "native")
+
+    def test_internal_original_saved_once(self):
+        d = tempfile.mkdtemp()
+        s = upscale.UpscaleStore(os.path.join(d, "u.json"))
+        s.data["enabled"] = True
+        s.record_applied(1, {"originals": {"res": "Default"}, "res": "960x600", "internal_original": False})
+        s.record_applied(1, {"res": "960x600", "internal_original": True})
+        self.assertIs(s.game(1)["originals"]["internalOverride"], False)
+
+
 class X11(unittest.TestCase):
     def test_no_gamescope_is_harmless(self):
         # In CI there is no gamescope: reads return None, writes return False, nothing raises.

@@ -193,3 +193,58 @@ export async function setResolution(appId: number, candidates: string[]): Promis
   }
   return null;
 }
+
+// ------------------------------------------------------------ internal display
+//
+// Steam's Game Resolution only applies to the Deck's own screen when the
+// game's "Set resolution for internal and external display" switch is on
+// (AppDetails.bOverrideInternalResolution). It's off by default, so without
+// this the override only takes effect when docked.
+
+function appDetails(appId: number): Promise<any | null> {
+  return new Promise((resolve) => {
+    let done = false;
+    let reg: any;
+    const finish = (v: any) => {
+      if (done) return;
+      done = true;
+      clearTimeout(t);
+      try {
+        reg?.unregister?.();
+      } catch {
+        /* ignore */
+      }
+      resolve(v);
+    };
+    const t = setTimeout(() => finish(null), 1500);
+    try {
+      reg = SteamClient.Apps.RegisterForAppDetails(appId, (d: any) => {
+        if (d && Object.keys(d).length) finish(d);
+      });
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+export async function getInternalOverride(appId: number): Promise<boolean | null> {
+  const d = await appDetails(appId);
+  return d && typeof d.bOverrideInternalResolution === "boolean" ? d.bOverrideInternalResolution : null;
+}
+
+/** Make the switch match `value`. Returns true if it ends up there. */
+export async function setInternalOverride(appId: number, value: boolean): Promise<boolean> {
+  const cur = await getInternalOverride(appId);
+  if (cur === value) return true;
+  try {
+    SteamClient.Apps.ToggleOverrideResolutionForInternalDisplay(appId);
+  } catch (e) {
+    console.error("UltraMax: ToggleOverrideResolutionForInternalDisplay failed", e);
+    return false;
+  }
+  for (let i = 0; i < 10; i++) {
+    await sleep(150);
+    if ((await getInternalOverride(appId)) === value) return true;
+  }
+  return false;
+}
