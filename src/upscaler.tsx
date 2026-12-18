@@ -292,14 +292,6 @@ export function UpscalerPanel({ appId }: { appId: number }) {
           )}
         </>
       )}
-      {st.enabled && (
-        <PanelSectionRow>
-          <Focusable style={{ width: "100%" }}>
-            <Grid rows={[["Frame generation (lsfg-vk)", st.framegen.installed ? "installed" : "not installed", st.framegen.installed ? "#59bf40" : undefined]]} />
-            <Note>{st.framegen.note} Doubles shown frames but adds latency and some ghosting, so it isn't part of the presets.</Note>
-          </Focusable>
-        </PanelSectionRow>
-      )}
     </PanelSection>
   );
 }
