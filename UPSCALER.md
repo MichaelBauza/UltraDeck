@@ -152,6 +152,21 @@ reads the game's own window size, so you can check this directly.
   Windowed fullscreen and Resolution to 960x600 (or the closest option), then
   restart. If the game has a render-scale slider, about 75% does the same job.
 
+### If the game was already set to a low resolution
+
+UltraScale works by cutting pixels. If a game's own menu is already at 960x600,
+the Performance preset changes nothing. Use the game's built-in temporal
+upscaler (FSR 2/3, XeSS) at 1280x800 output instead, and set UltraScale to Off
+for that game. A built-in upscaler uses the game's motion vectors, which is the
+closest thing to DLSS on the Deck. Built-in frame generation is the remaining
+big step, at the cost of some latency.
+
+### If "Game really renders at" shows unknown
+
+Tap **Run diagnostics**. The "gamescope X11 probe" line lists the libX11 path,
+the X sockets visible to the plugin, the Xauthority files found, and for each
+display whether it opened, its size, gamescope atoms and the game ids it can see.
+
 ## Not yet verified on hardware
 
 - That Steam accepts 1152x720, 1024x640, 960x600 and 800x500 as Game Resolution

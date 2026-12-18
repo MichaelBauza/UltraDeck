@@ -23,8 +23,22 @@ FILTERS = ("linear", "nearest", "fsr", "nis", "pixel")  # gamescope GamescopeUps
 
 class _X11:
     def __init__(self):
-        name = ctypes.util.find_library("X11") or "libX11.so.6"
-        x = ctypes.CDLL(name)
+        x = None
+        errs = []
+        # Absolute system paths first: inside Decky's PyInstaller bundle
+        # find_library() can fail and LD_LIBRARY_PATH points at the bundle.
+        for name in ("/usr/lib/libX11.so.6", "/usr/lib64/libX11.so.6", "/usr/lib/x86_64-linux-gnu/libX11.so.6",
+                     ctypes.util.find_library("X11"), "libX11.so.6"):
+            if not name:
+                continue
+            try:
+                x = ctypes.CDLL(name)
+                self.path = name
+                break
+            except OSError as e:
+                errs.append(f"{name}: {e}")
+        if x is None:
+            raise OSError("libX11 not loadable: " + "; ".join(errs))
         x.XOpenDisplay.restype = ctypes.c_void_p
         x.XOpenDisplay.argtypes = [ctypes.c_char_p]
         x.XDefaultRootWindow.restype = ctypes.c_ulong
@@ -57,8 +71,13 @@ def _x():
 
 
 def _candidate_displays():
-    found = sorted(":" + os.path.basename(p)[1:] for p in glob.glob("/tmp/.X11-unix/X*"))
-    return found or [":0"]
+    # The socket dir may be hidden from Decky's service (private /tmp), but
+    # libxcb also tries the abstract socket, so always try the usual numbers.
+    found = [":" + os.path.basename(p)[1:] for p in glob.glob("/tmp/.X11-unix/X*")]
+    for n in range(4):
+        if f":{n}" not in found:
+            found.append(f":{n}")
+    return sorted(found, key=lambda d: int(d[1:]) if d[1:].isdigit() else 99)
 
 
 _working = None  # (display, xauthority) that worked last time
@@ -80,7 +99,8 @@ def _auth_candidates():
         try:
             with open(f"/proc/{pid}/comm") as f:
                 comm = f.read().strip()
-            if comm not in ("steam", "steamwebhelper", "gamescope", "gamescope-wl", "Xwayland", "gamescope-session"):
+            if comm not in ("steam", "steamwebhelper", "gamescope", "gamescope-wl", "Xwayland", "gamescope-session",
+                            "gamescope-sessi", "reaper", "pressure-vessel", "wine64-preload", "wineserver"):
                 continue
             with open(f"/proc/{pid}/environ", "rb") as f:
                 for kv in f.read().split(b"\0"):
@@ -270,3 +290,73 @@ def game_render_size(app_id):
         finally:
             x.XCloseDisplay(d)
     return best
+
+
+# ------------------------------------------------------------ diagnostics
+
+
+def probe():
+    """Step-by-step report of why gamescope's X11 can or can't be reached.
+    Shown in Diagnostics and written to the log, so a screenshot tells us."""
+    out = []
+    try:
+        x = _x()
+        out.append(f"libX11: {_lib.path}")
+    except OSError as e:
+        return [f"libX11 failed: {e}"]
+    try:
+        socks = sorted(os.listdir("/tmp/.X11-unix"))
+    except OSError as e:
+        socks = [f"unreadable ({e.strerror})"]
+    out.append(f"/tmp/.X11-unix: {', '.join(socks) or 'empty'}")
+    try:
+        with open("/proc/self/mountinfo") as f:
+            tmp = [ln.split()[3] + "->" + ln.split()[4] for ln in f if " /tmp " in ln]
+        out.append(f"/tmp mount: {tmp[0] if tmp else 'shared with system'}")
+    except OSError:
+        pass
+    out.append(f"uid {os.getuid()}, DISPLAY={os.environ.get('DISPLAY')}, XAUTHORITY={os.environ.get('XAUTHORITY')}")
+    auths = _auth_candidates()
+    out.append("xauth files: " + (", ".join(a for a in auths if a) or "none found"))
+    # capture Xlib's own error text (it writes to stderr)
+    r, w = os.pipe()
+    saved = os.dup(2)
+    os.dup2(w, 2)
+    try:
+        for disp in _candidate_displays():
+            res = []
+            for auth in auths:
+                if auth:
+                    os.environ["XAUTHORITY"] = auth
+                else:
+                    os.environ.pop("XAUTHORITY", None)
+                d = x.XOpenDisplay(disp.encode())
+                tag = os.path.basename(auth) if auth else "no-auth"
+                if not d:
+                    res.append(f"{tag}: refused")
+                    continue
+                root = x.XDefaultRootWindow(d)
+                atoms = [n for n in ("GAMESCOPE_FOCUSED_APP", "GAMESCOPE_NEW_SCALING_FILTER", "GAMESCOPE_FSR_SHARPNESS",
+                                     "GAMESCOPE_XWAYLAND_SERVER_ID") if _get(d, root, n) is not None]
+                _setup_tree(x)
+                size = _size(x, d, root)
+                games = [_get(d, c, "STEAM_GAME") for c in _children(x, d, root)]
+                games = sorted({g for g in games if g})
+                x.XCloseDisplay(d)
+                res.append(f"{tag}: OPEN {size[0]}x{size[1] if size else ''} atoms={','.join(a.replace('GAMESCOPE_', '') for a in atoms) or 'none'}"
+                           f" games={games or 'none'}")
+                break
+            out.append(f"{disp}: " + " | ".join(res))
+    finally:
+        os.dup2(saved, 2)
+        os.close(saved)
+        os.close(w)
+        try:
+            os.set_blocking(r, False)
+            err = os.read(r, 4000).decode(errors="replace").strip()
+        except OSError:
+            err = ""
+        os.close(r)
+    if err:
+        out.append("Xlib says: " + " / ".join(sorted(set(err.splitlines())))[:400])
+    return out
