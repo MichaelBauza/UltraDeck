@@ -264,6 +264,64 @@ async function setResolution(appId, candidates) {
     }
     return null;
 }
+// ------------------------------------------------------------ internal display
+//
+// Steam's Game Resolution only applies to the Deck's own screen when the
+// game's "Set resolution for internal and external display" switch is on
+// (AppDetails.bOverrideInternalResolution). It's off by default, so without
+// this the override only takes effect when docked.
+function appDetails(appId) {
+    return new Promise((resolve) => {
+        let done = false;
+        let reg;
+        const finish = (v) => {
+            if (done)
+                return;
+            done = true;
+            clearTimeout(t);
+            try {
+                reg?.unregister?.();
+            }
+            catch {
+                /* ignore */
+            }
+            resolve(v);
+        };
+        const t = setTimeout(() => finish(null), 1500);
+        try {
+            reg = SteamClient.Apps.RegisterForAppDetails(appId, (d) => {
+                if (d && Object.keys(d).length)
+                    finish(d);
+            });
+        }
+        catch {
+            finish(null);
+        }
+    });
+}
+async function getInternalOverride(appId) {
+    const d = await appDetails(appId);
+    return d && typeof d.bOverrideInternalResolution === "boolean" ? d.bOverrideInternalResolution : null;
+}
+/** Make the switch match `value`. Returns true if it ends up there. */
+async function setInternalOverride(appId, value) {
+    const cur = await getInternalOverride(appId);
+    if (cur === value)
+        return true;
+    try {
+        SteamClient.Apps.ToggleOverrideResolutionForInternalDisplay(appId);
+    }
+    catch (e) {
+        console.error("UltraMax: ToggleOverrideResolutionForInternalDisplay failed", e);
+        return false;
+    }
+    for (let i = 0; i < 10; i++) {
+        await sleep$1(150);
+        if ((await getInternalOverride(appId)) === value)
+            return true;
+    }
+    return false;
+}
 
 const getUpscaler = callable("get_upscaler");
 const setUpEnabled = callable("set_upscaler_enabled");
@@ -296,6 +354,8 @@ async function doSync(appId) {
         try {
             if ((await setResolution(appId, [o.res || "Default"])) === null)
                 error = "could not restore game resolution";
+            if (o.internalOverride !== undefined)
+                await setInternalOverride(appId, o.internalOverride);
             const delta = {};
             for (const k of ["filter", "scaler", "fsrSharpness", "halfRate"])
                 if (o[k] !== undefined)
@@ -320,6 +380,8 @@ async function doSync(appId) {
             ? { res: await getResolution(appId), ...cur }
             : { res: await getResolution(appId), filter: FILTER.Linear, halfRate: false, profileEnabled: false, guessed: true };
     }
+    // Steam's own switch state before we touch it, saved once for exact revert.
+    const internalBefore = await getInternalOverride(appId);
     let error = "";
     let res = null;
     try {
@@ -330,11 +392,14 @@ async function doSync(appId) {
         res = await setResolution(appId, plan.res);
         if (!res)
             error = `Steam refused ${plan.res.join(" / ")}`;
+        // Without this switch Steam applies Game Resolution only to an external display.
+        else if (!(await setInternalOverride(appId, true)))
+            error = "Couldn't turn on Steam's \"Set resolution for internal and external display\" for this game. Turn it on in the game's Properties > General.";
     }
     catch (e) {
         error = String(e);
     }
-    await reportApplied(appId, { originals, res, error });
+    await reportApplied(appId, { originals, res, error, internal_original: internalBefore });
 }
 // ---------------------------------------------------------------- UI
 const pct = (x) => `${x >= 1 ? "+" : ""}${Math.round((x - 1) * 100)}%`;
@@ -378,7 +443,12 @@ function UpscalerPanel({ appId }) {
     const preset = g?.preset ? st.presets[g.preset] : null;
     const liveOk = st.live && st.live.filter === "fsr";
     return (SP_JSX.jsxs(DFL.PanelSection, { title: "Upscaler (UltraScale)", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: "Upscaler", description: st.enabled ? "Renders games below 1280x800, FSR rebuilds the image." : "Off. Games render at native 1280x800.", checked: st.enabled, onChange: (v) => change(setUpEnabled(v)) }) }), st.enabled && (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "Default quality", rgOptions: modeOpts, selectedOption: st.default_mode, onChange: (o) => change(setUpDefault(o.data, st.default_target)) }) }), st.default_mode === "target" && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "Default FPS target", rgOptions: targetOpts, selectedOption: st.default_target, onChange: (o) => change(setUpDefault(st.default_mode, o.data)) }) }))] })), st.enabled && g && (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "This game", rgOptions: gameOpts, selectedOption: g.mode, onChange: (o) => change(setUpGame(o.data, g.target ?? 0, g.half_rate)) }) }), g.active_mode === "target" && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "FPS target for this game", rgOptions: [{ data: 0, label: `Default (${st.default_target})` }, ...targetOpts], selectedOption: g.target ?? 0, onChange: (o) => change(setUpGame(g.mode, o.data, g.half_rate)) }) })), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: "Half-rate shading", description: "Extra ~10-20% in shader-heavy games. Blurs fine textures, so it's off in every preset.", checked: g.half_rate, disabled: !g.preset, onChange: (v) => change(setUpGame(g.mode, g.target ?? 0, v)) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs(DFL.Focusable, { style: { width: "100%" }, children: [preset ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(Grid, { rows: [
-                                                ["Render resolution", g.applied_res ?? preset.res[0]],
+                                                ["Target render res", g.applied_res ?? preset.res[0]],
+                                                [
+                                                    "Game really renders at",
+                                                    st.render?.window ?? "unknown",
+                                                    st.render?.status === "ok" ? "#59bf40" : st.render?.window ? "#ffb84d" : undefined,
+                                                ],
                                                 ["Pixels rendered", `${Math.round(preset.pixels * 100)}% of native`],
                                                 ["Expected FPS (GPU-bound)", `${pct(preset.est[0])} to ${pct(preset.est[1])}`],
                                                 [
@@ -386,7 +456,7 @@ function UpscalerPanel({ appId }) {
                                                     st.live ? `${st.live.filter ?? "?"}${liveOk ? `, sharpness ${st.live.sharpness}/20` : ""}` : "not readable",
                                                     liveOk ? "#59bf40" : undefined,
                                                 ],
-                                            ] }), SP_JSX.jsx(Note, { children: preset.desc }), st.sharp_user_override && SP_JSX.jsx(Note, { children: "You moved Steam's FSR sharpness slider, so UltraMax left your value." }), g.active_mode === "target" && g.last_auto && SP_JSX.jsxs(Note, { children: ["Target FPS: ", g.last_auto] })] })) : (SP_JSX.jsx(Note, { children: "Native resolution for this game. UltraMax still records its FPS as the baseline for the measured gain below." })), g.apply_error && SP_JSX.jsx(Note, { color: "#ff6b6b", children: g.apply_error })] }) }), g.measured.length > 0 && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs(DFL.Focusable, { style: { width: "100%" }, children: [SP_JSX.jsx("div", { style: { fontSize: 11, letterSpacing: 1, color: "#59bf40", textTransform: "uppercase" }, children: "Measured on this Deck" }), SP_JSX.jsx(Grid, { rows: g.measured.map((m) => [
+                                            ] }), st.render?.message && (SP_JSX.jsx(Note, { color: st.render.status === "ok" ? "#59bf40" : "#ffb84d", children: st.render.message })), SP_JSX.jsx(Note, { children: preset.desc }), st.sharp_user_override && SP_JSX.jsx(Note, { children: "You moved Steam's FSR sharpness slider, so UltraMax left your value." }), g.active_mode === "target" && g.last_auto && SP_JSX.jsxs(Note, { children: ["Target FPS: ", g.last_auto] })] })) : (SP_JSX.jsx(Note, { children: "Native resolution for this game. UltraMax still records its FPS as the baseline for the measured gain below." })), g.apply_error && SP_JSX.jsx(Note, { color: "#ff6b6b", children: g.apply_error })] }) }), g.measured.length > 0 && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs(DFL.Focusable, { style: { width: "100%" }, children: [SP_JSX.jsx("div", { style: { fontSize: 11, letterSpacing: 1, color: "#59bf40", textTransform: "uppercase" }, children: "Measured on this Deck" }), SP_JSX.jsx(Grid, { rows: g.measured.map((m) => [
                                         `${m.label} (${m.minutes} min)`,
                                         `${m.fps} fps · 1% ${m.low1}${m.gain ? ` · ${pct(m.gain)}` : ""}`,
                                         m.gain && m.gain >= 1.45 ? "#59bf40" : undefined,

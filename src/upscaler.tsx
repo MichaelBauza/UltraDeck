@@ -1,7 +1,7 @@
 import { DropdownItem, Focusable, PanelSection, PanelSectionRow, ToggleField } from "@decky/ui";
 import { callable, toaster } from "@decky/api";
 import { Fragment, useEffect, useState } from "react";
-import { FILTER, getResolution, perAppFor, setResolution, updatePerApp } from "./steamperf";
+import { FILTER, getInternalOverride, getResolution, perAppFor, setInternalOverride, setResolution, updatePerApp } from "./steamperf";
 
 type Opt = { id: string; label: string };
 type Preset = { label: string; res: string[]; desc: string; pixels: number; est: [number, number] };
@@ -26,6 +26,7 @@ type UpState = {
     measured: Measured[];
   };
   live: null | { filter: string | null; sharpness: number | null; focused_app: number | null };
+  render: null | { status: string; message: string; window: string | null; output: string | null };
   sharp_user_override: boolean;
   framegen: { installed: boolean; plugin: boolean; lossless_dll: boolean; note: string };
 };
@@ -33,7 +34,7 @@ type Plan =
   | { action: "none" }
   | { action: "restore"; originals: Originals }
   | { action: "apply"; preset: string; res: string[]; steam_sharp: number; gs_sharp: number; half_rate: boolean; have_originals: boolean };
-type Originals = { res: string; filter?: number; scaler?: number; fsrSharpness?: number; halfRate?: boolean; profileEnabled?: boolean; guessed?: boolean };
+type Originals = { res: string; filter?: number; scaler?: number; fsrSharpness?: number; halfRate?: boolean; profileEnabled?: boolean; internalOverride?: boolean; guessed?: boolean };
 
 const getUpscaler = callable<[], UpState>("get_upscaler");
 const setUpEnabled = callable<[boolean], UpState>("set_upscaler_enabled");
@@ -67,6 +68,7 @@ async function doSync(appId: number) {
     let error = "";
     try {
       if ((await setResolution(appId, [o.res || "Default"])) === null) error = "could not restore game resolution";
+      if (o.internalOverride !== undefined) await setInternalOverride(appId, o.internalOverride);
       const delta: any = {};
       for (const k of ["filter", "scaler", "fsrSharpness", "halfRate"] as const) if (o[k] !== undefined) delta[k] = o[k];
       if (Object.keys(delta).length) updatePerApp(appId, delta);
@@ -87,6 +89,8 @@ async function doSync(appId: number) {
       ? { res: await getResolution(appId), ...cur }
       : { res: await getResolution(appId), filter: FILTER.Linear, halfRate: false, profileEnabled: false, guessed: true };
   }
+  // Steam's own switch state before we touch it, saved once for exact revert.
+  const internalBefore = await getInternalOverride(appId);
   let error = "";
   let res: string | null = null;
   try {
@@ -96,10 +100,13 @@ async function doSync(appId: number) {
     updatePerApp(appId, { filter: FILTER.FSR, fsrSharpness: plan.steam_sharp, halfRate: plan.half_rate });
     res = await setResolution(appId, plan.res);
     if (!res) error = `Steam refused ${plan.res.join(" / ")}`;
+    // Without this switch Steam applies Game Resolution only to an external display.
+    else if (!(await setInternalOverride(appId, true)))
+      error = "Couldn't turn on Steam's \"Set resolution for internal and external display\" for this game. Turn it on in the game's Properties > General.";
   } catch (e) {
     error = String(e);
   }
-  await reportApplied(appId, { originals, res, error });
+  await reportApplied(appId, { originals, res, error, internal_original: internalBefore });
 }
 
 // ---------------------------------------------------------------- UI
@@ -226,7 +233,12 @@ export function UpscalerPanel({ appId }: { appId: number }) {
                 <>
                   <Grid
                     rows={[
-                      ["Render resolution", g.applied_res ?? preset.res[0]],
+                      ["Target render res", g.applied_res ?? preset.res[0]],
+                      [
+                        "Game really renders at",
+                        st.render?.window ?? "unknown",
+                        st.render?.status === "ok" ? "#59bf40" : st.render?.window ? "#ffb84d" : undefined,
+                      ],
                       ["Pixels rendered", `${Math.round(preset.pixels * 100)}% of native`],
                       ["Expected FPS (GPU-bound)", `${pct(preset.est[0])} to ${pct(preset.est[1])}`],
                       [
@@ -236,6 +248,9 @@ export function UpscalerPanel({ appId }: { appId: number }) {
                       ],
                     ]}
                   />
+                  {st.render?.message && (
+                    <Note color={st.render.status === "ok" ? "#59bf40" : "#ffb84d"}>{st.render.message}</Note>
+                  )}
                   <Note>{preset.desc}</Note>
                   {st.sharp_user_override && <Note>You moved Steam's FSR sharpness slider, so UltraMax left your value.</Note>}
                   {g.active_mode === "target" && g.last_auto && <Note>Target FPS: {g.last_auto}</Note>}
