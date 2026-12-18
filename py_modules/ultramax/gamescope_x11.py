@@ -61,19 +61,61 @@ def _candidate_displays():
     return found or [":0"]
 
 
+_working = None  # (display, xauthority) that worked last time
+
+
+def _auth_candidates():
+    """Xauthority files gamescope's Xwayland may require. In Gaming Mode the
+    cookie usually lives in /run/user/1000/xauth_*, not ~/.Xauthority, and the
+    plugin runs as root, so borrow it from the session's own processes."""
+    seen = []
+
+    def add(p):
+        if p and p not in seen and os.path.isfile(p):
+            seen.append(p)
+
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/comm") as f:
+                comm = f.read().strip()
+            if comm not in ("steam", "steamwebhelper", "gamescope", "gamescope-wl", "Xwayland", "gamescope-session"):
+                continue
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                for kv in f.read().split(b"\0"):
+                    if kv.startswith(b"XAUTHORITY="):
+                        add(kv.split(b"=", 1)[1].decode(errors="replace"))
+        except OSError:
+            continue
+    for p in sorted(glob.glob("/run/user/*/xauth_*")) + ["/home/deck/.Xauthority"]:
+        add(p)
+    return seen + [None]
+
+
 def _open():
     """Open the gamescope Xwayland that carries the control atoms."""
+    global _working
     x = _x()
-    if "XAUTHORITY" not in os.environ and os.path.exists("/home/deck/.Xauthority"):
-        os.environ["XAUTHORITY"] = "/home/deck/.Xauthority"
-    for disp in _candidate_displays():
+    tries = []
+    if _working:
+        tries.append(_working)
+    auths = _auth_candidates()
+    tries += [(disp, auth) for auth in auths for disp in _candidate_displays()]
+    for disp, auth in tries:
+        if auth:
+            os.environ["XAUTHORITY"] = auth
+        else:
+            os.environ.pop("XAUTHORITY", None)
         d = x.XOpenDisplay(disp.encode())
         if not d:
             continue
         root = x.XDefaultRootWindow(d)
         if _get(d, root, "GAMESCOPE_FOCUSED_APP") is not None or _get(d, root, "GAMESCOPE_NEW_SCALING_FILTER") is not None:
+            _working = (disp, auth)
             return d, root
         x.XCloseDisplay(d)
+    _working = None
     return None, None
 
 

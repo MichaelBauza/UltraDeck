@@ -410,6 +410,23 @@ class Plugin:
                 add("Bottleneck", None, f"GPU-bound ({gpu:.0f}% busy at {fps:.0f} FPS): Auto shifts power to the GPU, gains are usually a few %")
             else:
                 add("Bottleneck", None, f"{fps:.0f} FPS, GPU {gpu if gpu is not None else '?'}% busy")
+        apu_w, tdp = m.get("apu_watts"), m.get("tdp_slow_w")
+        if gpu is not None and gpu >= 95 and apu_w and tdp and apu_w >= tdp * 0.9:
+            add("Power limit", False, f"GPU {gpu:.0f}% busy at {apu_w:.1f} of {tdp:.0f} W: the APU is at its stock power limit. "
+                "Clock/power tuning is maxed out here; only rendering fewer pixels (upscaler, lower in-game resolution "
+                "or settings) raises FPS further. A 30 FPS limit gives the smoothest frame pacing at this load.")
+        vu, vt = m.get("vram_used_mb"), m.get("vram_total_mb")
+        if vu and vt and vu >= vt * 0.95:
+            add("VRAM", False, f"{vu / 1024:.1f} of {vt / 1024:.1f} GB used: the game is spilling into shared RAM, which can cause "
+                "stutter. Lower texture quality in-game. (Optional: the Deck BIOS 'UMA Frame Buffer Size' setting can "
+                "reserve 4 GB; it's a stock option, but changes RAM left for the system.)")
+        try:
+            from ultramax.gamescope_x11 import read_scaler
+            sc = read_scaler()
+        except Exception:  # noqa: BLE001
+            sc = None
+        add("Live scaler readable", bool(sc), f"filter {sc.get('filter')}, sharpness {sc.get('sharpness')}" if sc
+            else "couldn't read gamescope's scaler; the upscaler can't confirm FSR is active")
         a = self.auto.status() if self.active_mode == "auto" else None
         if a:
             add("Auto controller", None, f"{a['bound']}, CPU cap {a['cpu_cap_mhz']} MHz, GPU pinned {a['gpu_pinned']}: {a['last_action']}")
