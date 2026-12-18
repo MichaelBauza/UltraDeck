@@ -430,6 +430,13 @@ class Plugin:
         if self.app_id and self.upscale.preset_for(self.app_id):
             rc = self._render_check(self.app_id, self.upscale.preset_for(self.app_id))
             add("Upscaler render size", rc["status"] == "ok" if rc["status"] != "unknown" else None, rc["message"])
+        if not sc or (self.app_id and self.upscale.preset_for(self.app_id)):
+            try:
+                from ultramax.gamescope_x11 import probe
+                lines = probe()
+            except Exception as e:  # noqa: BLE001
+                lines = [f"probe failed: {e}"]
+            add("gamescope X11 probe", None, " · ".join(lines))
         a = self.auto.status() if self.active_mode == "auto" else None
         if a:
             add("Auto controller", None, f"{a['bound']}, CPU cap {a['cpu_cap_mhz']} MHz, GPU pinned {a['gpu_pinned']}: {a['last_action']}")

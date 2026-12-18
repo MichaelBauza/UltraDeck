@@ -125,12 +125,14 @@ def render_verdict(preset_res, size):
     if not preset_res:
         return "native", ""
     if not size:
-        return "unknown", "Can't see the game's window yet. Play for a moment, then check again."
+        return "unknown", ("Can't read the game's window from gamescope. Tap Run diagnostics and send a screenshot "
+                           "of the \"gamescope X11 probe\" line.")
     pw, ph = (int(v) for v in preset_res.split("x"))
     ww, wh = size["window"]
     ow, oh = size.get("output") or (0, 0)
     if ww * wh <= pw * ph * 1.05:
-        return "ok", f"Game renders at {ww}x{wh}. Upscaling is working."
+        return "ok", (f"Game renders at {ww}x{wh}. Upscaling is working. If the game's own resolution was already "
+                      f"this low, UltraScale has nothing left to cut: use the game's FSR/DLSS-style upscaler if it has one.")
     if ow * oh and ow * oh <= pw * ph * 1.05:
         return "game_ignores", (
             f"Steam gives the game {ow}x{oh}, but it still renders at {ww}x{wh}, so you pay for upscaling "
