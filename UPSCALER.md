@@ -161,6 +161,15 @@ for that game. A built-in upscaler uses the game's motion vectors, which is the
 closest thing to DLSS on the Deck. Built-in frame generation is the remaining
 big step, at the cost of some latency.
 
+Since v1.3.4, the panel works this out from its own measurements. Once it has
+3 minutes each of native and the active preset, it tells you whether UltraScale
+helps, does nothing, or is slower, and recommends the game's own upscaler when
+it does nothing. Native minutes are recorded even with the upscaler switched
+off for games that have UltraScale history. Use **Reset measurements** after
+changing the game's own graphics settings. Real example: RoadCraft was already
+at 960x600 in-game, UltraScale measured no change, and the game's FSR 3 took
+it from 40 to 53 FPS.
+
 ### If "Game really renders at" shows unknown
 
 Tap **Run diagnostics**. The "gamescope X11 probe" line lists the libX11 path,

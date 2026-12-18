@@ -330,6 +330,7 @@ const setUpGame = callable("set_upscaler_game");
 const getPlan = callable("upscaler_plan");
 const reportApplied = callable("upscaler_applied");
 const restoreList = callable("upscaler_restore_list");
+const resetStats = callable("reset_upscaler_stats");
 /** Put back Steam's settings for every game UltraMax changed (after turning the upscaler off). */
 async function restoreAllUpscaler() {
     for (const id of await restoreList())
@@ -460,7 +461,7 @@ function UpscalerPanel({ appId }) {
                                         `${m.label} (${m.minutes} min)`,
                                         `${m.fps} fps · 1% ${m.low1}${m.gain ? ` · ${pct(m.gain)}` : ""}`,
                                         m.gain && m.gain >= 1.45 ? "#59bf40" : undefined,
-                                    ]) }), SP_JSX.jsx(Note, { children: "Gain is vs this game's native sessions. Different scenes skew it, so compare after a few minutes of each." })] }) }))] })), st.enabled && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs(DFL.Focusable, { style: { width: "100%" }, children: [SP_JSX.jsx(Grid, { rows: [["Frame generation (lsfg-vk)", st.framegen.installed ? "installed" : "not installed", st.framegen.installed ? "#59bf40" : undefined]] }), SP_JSX.jsxs(Note, { children: [st.framegen.note, " Doubles shown frames but adds latency and some ghosting, so it isn't part of the presets."] })] }) }))] }));
+                                    ]) }), g.effect?.message ? (SP_JSX.jsx(Note, { color: g.effect.status === "helps" ? "#59bf40" : "#ffb84d", children: g.effect.message })) : (SP_JSX.jsx(Note, { children: "Gain is vs this game's native sessions (upscaler Off). Play a few minutes of each to compare." })), SP_JSX.jsx(Note, { children: "Changed the game's own graphics settings? Reset so old numbers don't mix in." })] }) })), g.measured.length > 0 && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => resetStats().then(setSt), children: "Reset measurements for this game" }) }))] })), st.enabled && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs(DFL.Focusable, { style: { width: "100%" }, children: [SP_JSX.jsx(Grid, { rows: [["Frame generation (lsfg-vk)", st.framegen.installed ? "installed" : "not installed", st.framegen.installed ? "#59bf40" : undefined]] }), SP_JSX.jsxs(Note, { children: [st.framegen.note, " Doubles shown frames but adds latency and some ghosting, so it isn't part of the presets."] })] }) }))] }));
 }
 
 const getState = callable("get_state");

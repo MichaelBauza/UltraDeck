@@ -569,6 +569,7 @@ class Plugin:
                 "apply_error": g.get("apply_error", ""),
                 "last_auto": g.get("last_auto", ""),
                 "measured": up.measured(app),
+                "effect": dict(zip(("status", "message"), upscale.effect_verdict(up.measured(app), preset))),
             },
             "live": upscale.live_scaler(),
             "render": self._render_check(app, preset),
@@ -596,6 +597,12 @@ class Plugin:
             "window": "x".join(map(str, size["window"])) if size else None,
             "output": "x".join(map(str, size["output"])) if size and size.get("output") else None,
         }
+
+    @crashlog.guarded("reset_upscaler_stats")
+    async def reset_upscaler_stats(self):
+        if self.app_id:
+            self.upscale.reset_stats(self.app_id)
+        return await self.get_upscaler()
 
     @crashlog.guarded("set_upscaler_enabled")
     async def set_upscaler_enabled(self, enabled: bool):
