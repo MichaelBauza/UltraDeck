@@ -1,4 +1,4 @@
-import { DropdownItem, Focusable, PanelSection, PanelSectionRow, ToggleField } from "@decky/ui";
+import { ButtonItem, DropdownItem, Focusable, PanelSection, PanelSectionRow, ToggleField } from "@decky/ui";
 import { callable, toaster } from "@decky/api";
 import { Fragment, useEffect, useState } from "react";
 import { FILTER, getInternalOverride, getResolution, perAppFor, setInternalOverride, setResolution, updatePerApp } from "./steamperf";
@@ -24,6 +24,7 @@ type UpState = {
     apply_error: string;
     last_auto: string;
     measured: Measured[];
+    effect: { status: string; message: string };
   };
   live: null | { filter: string | null; sharpness: number | null; focused_app: number | null };
   render: null | { status: string; message: string; window: string | null; output: string | null };
@@ -43,6 +44,7 @@ const setUpGame = callable<[string, number, boolean], UpState>("set_upscaler_gam
 const getPlan = callable<[number], Plan>("upscaler_plan");
 const reportApplied = callable<[number, Record<string, any>], boolean>("upscaler_applied");
 const restoreList = callable<[], number[]>("upscaler_restore_list");
+const resetStats = callable<[], UpState>("reset_upscaler_stats");
 
 /** Put back Steam's settings for every game UltraMax changed (after turning the upscaler off). */
 export async function restoreAllUpscaler() {
@@ -272,19 +274,23 @@ export function UpscalerPanel({ appId }: { appId: number }) {
                     m.gain && m.gain >= 1.45 ? "#59bf40" : undefined,
                   ])}
                 />
-                <Note>Gain is vs this game's native sessions. Different scenes skew it, so compare after a few minutes of each.</Note>
+                {g.effect?.message ? (
+                  <Note color={g.effect.status === "helps" ? "#59bf40" : "#ffb84d"}>{g.effect.message}</Note>
+                ) : (
+                  <Note>Gain is vs this game's native sessions (upscaler Off). Play a few minutes of each to compare.</Note>
+                )}
+                <Note>Changed the game's own graphics settings? Reset so old numbers don't mix in.</Note>
               </Focusable>
             </PanelSectionRow>
           )}
+          {g.measured.length > 0 && (
+            <PanelSectionRow>
+              <ButtonItem layout="below" onClick={() => resetStats().then(setSt)}>
+                Reset measurements for this game
+              </ButtonItem>
+            </PanelSectionRow>
+          )}
         </>
-      )}
-      {st.enabled && (
-        <PanelSectionRow>
-          <Focusable style={{ width: "100%" }}>
-            <Grid rows={[["Frame generation (lsfg-vk)", st.framegen.installed ? "installed" : "not installed", st.framegen.installed ? "#59bf40" : undefined]]} />
-            <Note>{st.framegen.note} Doubles shown frames but adds latency and some ghosting, so it isn't part of the presets.</Note>
-          </Focusable>
-        </PanelSectionRow>
       )}
     </PanelSection>
   );

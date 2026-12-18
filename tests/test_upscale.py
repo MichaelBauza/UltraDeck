@@ -147,6 +147,33 @@ class RenderVerdict(unittest.TestCase):
         self.assertIs(s.game(1)["originals"]["internalOverride"], False)
 
 
+class Effect(unittest.TestCase):
+    def rows(self, nat, cur, mins=5):
+        return [{"key": "native", "fps": nat, "minutes": mins}, {"key": "performance", "fps": cur, "minutes": mins}]
+
+    def test_helps(self):
+        self.assertEqual(upscale.effect_verdict(self.rows(40, 58), "performance")[0], "helps")
+
+    def test_no_effect_recommends_ingame_upscaler(self):
+        st, msg = upscale.effect_verdict(self.rows(40, 40.5), "performance")
+        self.assertEqual(st, "no_effect")
+        self.assertIn("own upscaler", msg)
+
+    def test_slower(self):
+        self.assertEqual(upscale.effect_verdict(self.rows(40, 37), "performance")[0], "slower")
+
+    def test_not_enough_data(self):
+        self.assertEqual(upscale.effect_verdict(self.rows(40, 37, mins=1), "performance")[0], "none")
+        self.assertEqual(upscale.effect_verdict(self.rows(40, 37), None)[0], "none")
+
+    def test_reset(self):
+        d = tempfile.mkdtemp()
+        s = upscale.UpscaleStore(os.path.join(d, "u.json"))
+        s.add_sample(3, "native", 40, 30, 99, 900)
+        s.reset_stats(3)
+        self.assertEqual(s.game(3)["stats"], {})
+
+
 class X11(unittest.TestCase):
     def test_no_gamescope_is_harmless(self):
         # In CI there is no gamescope: reads return None, writes return False, nothing raises.

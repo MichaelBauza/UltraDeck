@@ -13,7 +13,7 @@ from ultramax.metrics import Metrics
 from ultramax.safety import ThermalGuard, limit_mode, read_health
 from ultramax.updater import UpdateError, Updater, schedule_decky_restart
 from ultramax.tuning import PRESET_LABELS, PRESETS, Tuner
-from ultramax import upscale
+from ultramax import framegen, upscale
 
 SETTINGS = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "settings.json")
 STATE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "state.json")
@@ -111,6 +111,10 @@ class Plugin:
 
     async def _uninstall(self):
         Tuner(STATE).revert_all()
+        try:
+            framegen.remove_profiles()
+        except OSError:
+            pass
         self._stop_guardian()
         try:
             os.remove(STATE)
@@ -332,6 +336,12 @@ class Plugin:
         self._save()
         self.upscale.data["enabled"] = False  # frontend then restores Steam's per-game settings
         self.upscale.save()
+        for g in self.upscale.data["games"].values():
+            g.get("fg", {}).pop("enabled", None)
+        try:
+            framegen.remove_profiles()
+        except OSError:
+            pass
         await self._apply()
         return await self.get_state()
 
@@ -569,6 +579,7 @@ class Plugin:
                 "apply_error": g.get("apply_error", ""),
                 "last_auto": g.get("last_auto", ""),
                 "measured": up.measured(app),
+                "effect": dict(zip(("status", "message"), upscale.effect_verdict(up.measured(app), preset))),
             },
             "live": upscale.live_scaler(),
             "render": self._render_check(app, preset),
@@ -596,6 +607,68 @@ class Plugin:
             "window": "x".join(map(str, size["window"])) if size else None,
             "output": "x".join(map(str, size["output"])) if size and size.get("output") else None,
         }
+
+    # ------------------------------------------------------------ frame generation (lsfg-vk)
+
+    def _fg_games(self):
+        return {a: g["fg"] for a, g in self.upscale.data["games"].items()
+                if g.get("fg", {}).get("enabled") and g["fg"].get("exe")}
+
+    @crashlog.guarded("get_framegen")
+    async def get_framegen(self):
+        st = framegen.status()
+        app = self.app_id
+        g = self.upscale.game(app, self.app_name).setdefault("fg", {}) if app else None
+        if g is not None and not g.get("exe"):
+            exe = framegen.find_game_exe(app)
+            if exe:
+                g["exe"] = exe
+        return {
+            **st,
+            "app_id": app,
+            "game": None if g is None else {
+                "enabled": bool(g.get("enabled")),
+                "exe": g.get("exe"),
+                "multiplier": g.get("multiplier", 2),
+                "flow_scale": g.get("flow_scale", 0.8),
+                "performance_mode": g.get("performance_mode", True),
+            },
+            "multipliers": framegen.MULTIPLIERS,
+            "flow_scales": framegen.FLOW_SCALES,
+            "error": getattr(self, "_fg_error", ""),
+        }
+
+    @crashlog.guarded("set_framegen_game")
+    async def set_framegen_game(self, enabled: bool, multiplier: int, flow_scale: float, performance_mode: bool):
+        self._fg_error = ""
+        if self.app_id:
+            g = self.upscale.game(self.app_id, self.app_name).setdefault("fg", {})
+            if not g.get("exe"):
+                g["exe"] = framegen.find_game_exe(self.app_id)
+            g["enabled"] = bool(enabled)
+            if int(multiplier or 0) in framegen.MULTIPLIERS:
+                g["multiplier"] = int(multiplier)
+            if flow_scale and 0.25 <= float(flow_scale) <= 1.0:
+                g["flow_scale"] = round(float(flow_scale), 2)
+            g["performance_mode"] = bool(performance_mode)
+            g["name"] = self.app_name
+            self.upscale.save()
+            if g["enabled"] and not g.get("exe"):
+                self._fg_error = "Couldn't find this game's executable. Start the game, then try again."
+            else:
+                try:
+                    ok, msg = framegen.write_profiles(self._fg_games())
+                    if not ok:
+                        self._fg_error = msg
+                except OSError as e:
+                    self._fg_error = f"Couldn't write the lsfg-vk config: {e}"
+        return await self.get_framegen()
+
+    @crashlog.guarded("reset_upscaler_stats")
+    async def reset_upscaler_stats(self):
+        if self.app_id:
+            self.upscale.reset_stats(self.app_id)
+        return await self.get_upscaler()
 
     @crashlog.guarded("set_upscaler_enabled")
     async def set_upscaler_enabled(self, enabled: bool):

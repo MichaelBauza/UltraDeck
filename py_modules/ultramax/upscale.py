@@ -269,6 +269,12 @@ class UpscaleStore:
         st["n"] = n + 1
         self._dirty = True
 
+    def reset_stats(self, app_id):
+        g = self.game(app_id)
+        g["stats"] = {}
+        g.pop("last_auto", None)
+        self.save()
+
     def measured(self, app_id):
         stats = self.game(app_id)["stats"]
         base = stats.get("native")
@@ -289,6 +295,31 @@ class UpscaleStore:
                 "gain": gain,
             })
         return out
+
+
+def effect_verdict(measured, preset):
+    """Is UltraScale actually helping this game? (pure, unit-tested)
+
+    Needs >= 3 min of both native and the active preset. Returns (status, msg)
+    with status one of: none (not enough data), helps, no_effect, slower.
+    """
+    rows = {m["key"]: m for m in measured}
+    nat, cur = rows.get("native"), rows.get(preset or "")
+    if not preset or not nat or not cur or nat["minutes"] < 3 or cur["minutes"] < 3 or not nat["fps"]:
+        return "none", ""
+    gain = cur["fps"] / nat["fps"]
+    if gain >= 1.05:
+        return "helps", f"Measured: {pct(gain)} vs native ({cur['fps']:.0f} vs {nat['fps']:.0f} FPS)."
+    tip = ("UltraScale isn't adding anything in this game. Usually the game is already at a low resolution in its "
+           "own settings, or it's CPU-bound. If the game has its own upscaler (FSR 2/3, XeSS, DLSS), use that at "
+           "1280x800 output and set this game to Off here. It uses the game's motion data and looks and runs better.")
+    if gain < 0.97:
+        return "slower", f"Measured {pct(gain)}: slower than native ({cur['fps']:.0f} vs {nat['fps']:.0f} FPS). " + tip
+    return "no_effect", f"Measured {pct(gain)} vs native ({cur['fps']:.0f} vs {nat['fps']:.0f} FPS). " + tip
+
+
+def pct(x):
+    return f"{'+' if x >= 1 else ''}{round((x - 1) * 100)}%"
 
 
 class SessionRecorder:
@@ -365,7 +396,11 @@ class SessionRecorder:
             while True:
                 await asyncio.sleep(1.0)
                 app = self.get_app()
-                if not self.store.data["enabled"] or not app:
+                # Native baseline: also recorded with the upscaler switched off,
+                # but only for games that have UltraScale history to compare.
+                has_history = bool(app) and str(app) in self.store.data["games"] and any(
+                    k != "native" for k in self.store.game(app)["stats"])
+                if not app or not (self.store.data["enabled"] or has_history):
                     self._end_session()
                     continue
                 preset = self.store.preset_for(app)

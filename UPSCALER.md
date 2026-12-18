@@ -116,6 +116,37 @@ direction, so it should do at least as well on edges). The scenes are synthetic.
 Real games add their own TAA blur or aliasing. Re-run it with
 `python3 tools/quality_sweep.py --scenes 3 --out results.csv`.
 
+## Frame generation (Lossless Scaling way, via lsfg-vk)
+
+**How Lossless Scaling works:** it never sees game data. It takes the last
+two finished frames, estimates per-pixel motion with an optical-flow network
+(run at `flow scale` x the frame size), then warps and blends the two frames to
+make 1-3 frames in between. Because it has to wait for the next real frame,
+it adds about one real frame of delay, and anything the flow guesses wrong
+(HUD over moving scenery, fast thin edges, things appearing from behind
+others) can shimmer.
+
+**On the Deck:** lsfg-vk is a Vulkan layer that runs Lossless Scaling's frame
+generation inside the game. It loads the shaders from your own copy of
+Lossless Scaling (paid, on Steam), so UltraMax can't include it. UltraMax's
+**Frame generation** section:
+
+- detects the lsfg-vk layer and the Lossless Scaling files (all Steam libraries, SD card included), and lists what's missing
+- per game: on/off, multiplier 2x/3x/4x, flow scale 50-100%, performance mode
+- writes its own `[[profile]]` entries, matched to the game's .exe found from
+  the running process, in a marked block at the end of
+  `~/.config/lsfg-vk/conf.toml`. Your own profiles are left alone. Multiplier,
+  flow scale and performance mode change live. On/off applies at the next launch.
+- if the Decky LSFG-VK plugin is installed, it owns that file, so UltraMax only shows status
+- "Revert everything to stock" and uninstalling remove UltraMax's block
+
+**Expected:** at 2x, the frame rate you see goes up about 1.7-1.9x, because
+generating frames takes some GPU time from the game. Controls respond at the
+real frame rate plus about one frame. Best practice: cap the game at half the
+refresh rate (45 at 90 Hz) so generated frames are evenly paced. If a game
+has its own frame generation (FSR 3 FG, DLSS FG), that uses real motion
+vectors and usually looks cleaner.
+
 ## Cost and memory
 
 - **GPU**: FSR runs inside gamescope's composite pass, about 0.3-0.5 ms at 1280x800.
@@ -160,6 +191,15 @@ upscaler (FSR 2/3, XeSS) at 1280x800 output instead, and set UltraScale to Off
 for that game. A built-in upscaler uses the game's motion vectors, which is the
 closest thing to DLSS on the Deck. Built-in frame generation is the remaining
 big step, at the cost of some latency.
+
+Since v1.3.4, the panel works this out from its own measurements. Once it has
+3 minutes each of native and the active preset, it tells you whether UltraScale
+helps, does nothing, or is slower, and recommends the game's own upscaler when
+it does nothing. Native minutes are recorded even with the upscaler switched
+off for games that have UltraScale history. Use **Reset measurements** after
+changing the game's own graphics settings. Real example: RoadCraft was already
+at 960x600 in-game, UltraScale measured no change, and the game's FSR 3 took
+it from 40 to 53 FPS.
 
 ### If "Game really renders at" shows unknown
 

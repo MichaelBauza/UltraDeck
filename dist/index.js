@@ -330,6 +330,7 @@ const setUpGame = callable("set_upscaler_game");
 const getPlan = callable("upscaler_plan");
 const reportApplied = callable("upscaler_applied");
 const restoreList = callable("upscaler_restore_list");
+const resetStats = callable("reset_upscaler_stats");
 /** Put back Steam's settings for every game UltraMax changed (after turning the upscaler off). */
 async function restoreAllUpscaler() {
     for (const id of await restoreList())
@@ -406,7 +407,7 @@ const pct = (x) => `${x >= 1 ? "+" : ""}${Math.round((x - 1) * 100)}%`;
 function Grid({ rows }) {
     return (SP_JSX.jsx("div", { style: { display: "grid", gridTemplateColumns: "auto 1fr", columnGap: 10, rowGap: 3, fontSize: 12, width: "100%" }, children: rows.map(([k, v, c]) => (SP_JSX.jsxs(SP_REACT.Fragment, { children: [SP_JSX.jsx("div", { style: { color: "#8b929a" }, children: k }), SP_JSX.jsx("div", { style: { textAlign: "right", color: c ?? "white", fontVariantNumeric: "tabular-nums" }, children: v })] }, k))) }));
 }
-const Note = ({ children, color }) => (SP_JSX.jsx("div", { style: { fontSize: 11, color: color ?? "#8b929a", marginTop: 3 }, children: children }));
+const Note$1 = ({ children, color }) => (SP_JSX.jsx("div", { style: { fontSize: 11, color: color ?? "#8b929a", marginTop: 3 }, children: children }));
 function UpscalerPanel({ appId }) {
     const [st, setSt] = SP_REACT.useState(null);
     SP_REACT.useEffect(() => {
@@ -456,11 +457,38 @@ function UpscalerPanel({ appId }) {
                                                     st.live ? `${st.live.filter ?? "?"}${liveOk ? `, sharpness ${st.live.sharpness}/20` : ""}` : "not readable",
                                                     liveOk ? "#59bf40" : undefined,
                                                 ],
-                                            ] }), st.render?.message && (SP_JSX.jsx(Note, { color: st.render.status === "ok" ? "#59bf40" : "#ffb84d", children: st.render.message })), SP_JSX.jsx(Note, { children: preset.desc }), st.sharp_user_override && SP_JSX.jsx(Note, { children: "You moved Steam's FSR sharpness slider, so UltraMax left your value." }), g.active_mode === "target" && g.last_auto && SP_JSX.jsxs(Note, { children: ["Target FPS: ", g.last_auto] })] })) : (SP_JSX.jsx(Note, { children: "Native resolution for this game. UltraMax still records its FPS as the baseline for the measured gain below." })), g.apply_error && SP_JSX.jsx(Note, { color: "#ff6b6b", children: g.apply_error })] }) }), g.measured.length > 0 && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs(DFL.Focusable, { style: { width: "100%" }, children: [SP_JSX.jsx("div", { style: { fontSize: 11, letterSpacing: 1, color: "#59bf40", textTransform: "uppercase" }, children: "Measured on this Deck" }), SP_JSX.jsx(Grid, { rows: g.measured.map((m) => [
+                                            ] }), st.render?.message && (SP_JSX.jsx(Note$1, { color: st.render.status === "ok" ? "#59bf40" : "#ffb84d", children: st.render.message })), SP_JSX.jsx(Note$1, { children: preset.desc }), st.sharp_user_override && SP_JSX.jsx(Note$1, { children: "You moved Steam's FSR sharpness slider, so UltraMax left your value." }), g.active_mode === "target" && g.last_auto && SP_JSX.jsxs(Note$1, { children: ["Target FPS: ", g.last_auto] })] })) : (SP_JSX.jsx(Note$1, { children: "Native resolution for this game. UltraMax still records its FPS as the baseline for the measured gain below." })), g.apply_error && SP_JSX.jsx(Note$1, { color: "#ff6b6b", children: g.apply_error })] }) }), g.measured.length > 0 && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs(DFL.Focusable, { style: { width: "100%" }, children: [SP_JSX.jsx("div", { style: { fontSize: 11, letterSpacing: 1, color: "#59bf40", textTransform: "uppercase" }, children: "Measured on this Deck" }), SP_JSX.jsx(Grid, { rows: g.measured.map((m) => [
                                         `${m.label} (${m.minutes} min)`,
                                         `${m.fps} fps · 1% ${m.low1}${m.gain ? ` · ${pct(m.gain)}` : ""}`,
                                         m.gain && m.gain >= 1.45 ? "#59bf40" : undefined,
-                                    ]) }), SP_JSX.jsx(Note, { children: "Gain is vs this game's native sessions. Different scenes skew it, so compare after a few minutes of each." })] }) }))] })), st.enabled && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs(DFL.Focusable, { style: { width: "100%" }, children: [SP_JSX.jsx(Grid, { rows: [["Frame generation (lsfg-vk)", st.framegen.installed ? "installed" : "not installed", st.framegen.installed ? "#59bf40" : undefined]] }), SP_JSX.jsxs(Note, { children: [st.framegen.note, " Doubles shown frames but adds latency and some ghosting, so it isn't part of the presets."] })] }) }))] }));
+                                    ]) }), g.effect?.message ? (SP_JSX.jsx(Note$1, { color: g.effect.status === "helps" ? "#59bf40" : "#ffb84d", children: g.effect.message })) : (SP_JSX.jsx(Note$1, { children: "Gain is vs this game's native sessions (upscaler Off). Play a few minutes of each to compare." })), SP_JSX.jsx(Note$1, { children: "Changed the game's own graphics settings? Reset so old numbers don't mix in." })] }) })), g.measured.length > 0 && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => resetStats().then(setSt), children: "Reset measurements for this game" }) }))] }))] }));
+}
+
+const getFG = callable("get_framegen");
+const setFG = callable("set_framegen_game");
+const Note = ({ children, color }) => (SP_JSX.jsx("div", { style: { fontSize: 11, color: color ?? "#8b929a", marginTop: 3 }, children: children }));
+function FrameGenPanel({ appId }) {
+    const [st, setSt] = SP_REACT.useState(null);
+    SP_REACT.useEffect(() => {
+        let alive = true;
+        const load = () => getFG().then((x) => alive && setSt(x));
+        load();
+        const t = setInterval(load, 8000);
+        return () => {
+            alive = false;
+            clearInterval(t);
+        };
+    }, [appId]);
+    if (!st)
+        return null;
+    const g = st.game;
+    const save = (p) => {
+        if (!g)
+            return;
+        const n = { ...g, ...p };
+        setFG(n.enabled, n.multiplier, n.flow_scale, n.performance_mode).then(setSt);
+    };
+    return (SP_JSX.jsxs(DFL.PanelSection, { title: "Frame generation (lsfg-vk)", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsxs(DFL.Focusable, { style: { width: "100%" }, children: [SP_JSX.jsx(Note, { children: "Makes extra frames by estimating motion between the last two real frames, like Lossless Scaling. Works in any game, no game data needed. Shown FPS goes up about 1.7-1.9x at 2x, but controls still respond at the real frame rate plus a little delay, and fast edges or the HUD can shimmer." }), !st.ready && (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(Note, { color: "#ffb84d", children: "Not set up yet:" }), st.steps.map((s, i) => (SP_JSX.jsxs(Note, { color: "#ffb84d", children: [i + 1, ". ", s] }, i)))] })), st.ready && st.decky_plugin && (SP_JSX.jsxs(Note, { color: "#59bf40", children: ["lsfg-vk is ready and managed by the ", st.decky_plugin, " plugin. Change its settings there."] }))] }) }), st.managed_here && !g && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(Note, { children: "Start a game to turn frame generation on for it." }) })), st.managed_here && g && (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: "Frame generation for this game", description: g.exe ? `Matches ${g.exe}. Turning it on or off applies at the next launch.` : "Game executable not found yet.", checked: g.enabled, onChange: (v) => save({ enabled: v }) }) }), g.enabled && (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "Multiplier", description: "2x is the best balance. 3x/4x need a steady base frame rate.", rgOptions: st.multipliers.map((m) => ({ data: m, label: `${m}x` })), selectedOption: g.multiplier, onChange: (o) => save({ multiplier: o.data }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.DropdownItem, { label: "Motion quality (flow scale)", description: "Lower is faster with more artifacts. 0.8 suits the Deck's 800p screen.", rgOptions: st.flow_scales.map((f) => ({ data: f, label: `${Math.round(f * 100)}%` })), selectedOption: g.flow_scale, onChange: (o) => save({ flow_scale: o.data }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ToggleField, { label: "Performance mode", description: "Lighter model, small quality cost. Recommended on the Deck.", checked: g.performance_mode, onChange: (v) => save({ performance_mode: v }) }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(Note, { children: "Multiplier, quality and performance mode change live. For the smoothest result, cap the game at half your refresh rate in Steam's Performance menu (e.g. 45 FPS at 90 Hz)." }) })] }))] })), st.error && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(Note, { color: "#ff6b6b", children: st.error }) }))] }));
 }
 
 const getState = callable("get_state");
@@ -695,7 +723,7 @@ function Content() {
                                     ] }), SP_JSX.jsx("div", { style: { fontSize: 11, color: "#8b929a", marginTop: 3 }, children: m.auto.last_action })] }) })) : null, SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => setShowTweaks(!showTweaks), children: showTweaks ? "Hide tweak details" : "Show tweak details" }) }), showTweaks && (SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Focusable, { style: { fontSize: 12 }, children: st.tweaks.map((t) => (SP_JSX.jsxs("div", { style: { marginBottom: 6 }, children: [SP_JSX.jsxs("div", { style: { color: t.applied ? "#59bf40" : t.available ? "white" : "#8b929a" }, children: [t.applied ? "● " : "○ ", t.label, " ", t.detail && `(${t.detail})`, " ", !t.available && "(not supported here)"] }), SP_JSX.jsx("div", { style: { color: "#8b929a" }, children: t.desc })] }, t.id))) }) })), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => update(revertNow().then(async (x) => (await restoreAllUpscaler(), x))), children: "Revert everything to stock" }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => {
                                 DFL.Navigation.CloseSideMenus();
                                 DFL.Navigation.Navigate(LOGS_ROUTE);
-                            }, children: "Open error & crash logs" }) })] }), SAFE_MODE ? (SP_JSX.jsxs(DFL.PanelSection, { title: "Safe mode", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { fontSize: 12, color: "#ffb84d" }, children: "Steam restarted while UltraMax was loading, so the upscaler and Steam hooks are paused. Tuning, safety and stats still work. Details are in the error log." }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => exitSafeMode().then(() => toaster.toast({ title: "UltraMax", body: "Safe mode off. It takes effect the next time Steam starts." })), children: "Turn off safe mode" }) })] })) : (SP_JSX.jsx(ErrorBoundary, { where: "upscaler panel", children: SP_JSX.jsx(UpscalerPanel, { appId: st.app_id }) })), SP_JSX.jsx(DFL.PanelSection, { title: "Live stats", children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Focusable, { style: { width: "100%" }, children: m ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(Sub, { title: "Frame rate" }), SP_JSX.jsx(StatGrid, { rows: st.app_id
+                            }, children: "Open error & crash logs" }) })] }), SAFE_MODE ? (SP_JSX.jsxs(DFL.PanelSection, { title: "Safe mode", children: [SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx("div", { style: { fontSize: 12, color: "#ffb84d" }, children: "Steam restarted while UltraMax was loading, so the upscaler and Steam hooks are paused. Tuning, safety and stats still work. Details are in the error log." }) }), SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.ButtonItem, { layout: "below", onClick: () => exitSafeMode().then(() => toaster.toast({ title: "UltraMax", body: "Safe mode off. It takes effect the next time Steam starts." })), children: "Turn off safe mode" }) })] })) : (SP_JSX.jsxs(ErrorBoundary, { where: "upscaler panel", children: [SP_JSX.jsx(UpscalerPanel, { appId: st.app_id }), SP_JSX.jsx(FrameGenPanel, { appId: st.app_id })] })), SP_JSX.jsx(DFL.PanelSection, { title: "Live stats", children: SP_JSX.jsx(DFL.PanelSectionRow, { children: SP_JSX.jsx(DFL.Focusable, { style: { width: "100%" }, children: m ? (SP_JSX.jsxs(SP_JSX.Fragment, { children: [SP_JSX.jsx(Sub, { title: "Frame rate" }), SP_JSX.jsx(StatGrid, { rows: st.app_id
                                         ? m.fps_available === false
                                             ? [["FPS", "unavailable"]]
                                             : [

@@ -14,6 +14,7 @@ import { addEventListener, callable, definePlugin, removeEventListener, routerHo
 import { Component, Fragment, ReactNode, useEffect, useState } from "react";
 import { FaBolt } from "react-icons/fa";
 import { UpscalerPanel, restoreAllUpscaler, syncUpscaler } from "./upscaler";
+import { FrameGenPanel } from "./framegen";
 import { watchPerfState } from "./steamperf";
 
 declare const SteamClient: any;
@@ -537,6 +538,7 @@ function Content() {
       ) : (
         <ErrorBoundary where="upscaler panel">
           <UpscalerPanel appId={st.app_id} />
+      <FrameGenPanel appId={st.app_id} />
         </ErrorBoundary>
       )}
 
