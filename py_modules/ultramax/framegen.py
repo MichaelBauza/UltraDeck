@@ -24,7 +24,19 @@ import glob
 import os
 import re
 
-HOME = "/home/deck"
+def _user_home():
+    try:
+        import decky  # provided by Decky Loader at runtime
+
+        h = getattr(decky, "DECKY_USER_HOME", None)
+        if h:
+            return h
+    except ImportError:
+        pass
+    return "/home/deck"
+
+
+HOME = _user_home()
 DECK_UID = 1000
 CONF = os.path.join(HOME, ".config", "lsfg-vk", "conf.toml")
 BEGIN = "# >>> UltraMax managed profiles (edited by the UltraMax plugin) >>>"
@@ -72,25 +84,61 @@ def find_dll():
     return None
 
 
+LAYER_DIRS = [
+    "{home}/.local/share/vulkan/implicit_layer.d",
+    "/usr/share/vulkan/implicit_layer.d",
+    "/etc/vulkan/implicit_layer.d",
+    "/usr/local/share/vulkan/implicit_layer.d",
+    "{home}/.local/share/vulkan/explicit_layer.d",
+]
+CHECKED = []  # paths looked at by the last detection, for diagnostics
+
+
+def _is_lsfg_layer(path):
+    name = os.path.basename(path).lower()
+    if "lsfg" in name or name.startswith("vklayer_ls_"):
+        return True
+    try:
+        with open(path, errors="replace") as f:
+            body = f.read(65536).lower()
+    except OSError:
+        return False
+    return "lsfg" in body or "vk_layer_ls_frame_generation" in body
+
+
 def find_layer():
-    pats = [
-        f"{HOME}/.local/share/vulkan/implicit_layer.d/*lsfg*",
-        "/usr/share/vulkan/implicit_layer.d/*lsfg*",
-        "/etc/vulkan/implicit_layer.d/*lsfg*",
-        f"{HOME}/.local/share/vulkan/implicit_layer.d/*LSFG*",
-    ]
-    for pat in pats:
-        hits = glob.glob(pat)
-        if hits:
-            return hits[0]
+    """The lsfg-vk Vulkan layer manifest. Matches by file name or content, so
+    both lsfg-vk 2.x (VkLayer_LSFGVK_frame_generation.json) and the 1.x name
+    (VkLayer_LS_frame_generation.json) are found."""
+    del CHECKED[:]
+    for d in LAYER_DIRS:
+        d = d.format(home=HOME)
+        CHECKED.append(d)
+        for p in sorted(glob.glob(os.path.join(d, "*.json"))):
+            if _is_lsfg_layer(p):
+                return p
     return None
 
 
 def decky_lsfg_plugin():
-    for d in glob.glob(f"{HOME}/homebrew/plugins/*"):
-        if "lsfg" in os.path.basename(d).lower():
-            return os.path.basename(d)
+    """Name of an installed Decky plugin that manages lsfg-vk, if any."""
+    for d in sorted(glob.glob(f"{HOME}/homebrew/plugins/*")):
+        base = os.path.basename(d)
+        if "lsfg" in base.lower() or "lossless" in base.lower():
+            return base
+        try:
+            with open(os.path.join(d, "plugin.json")) as f:
+                meta = f.read().lower()
+        except OSError:
+            continue
+        if '"lsfg' in meta or "lsfg-vk" in meta or "lossless scaling" in meta:
+            return base
     return None
+
+
+def conf_version(text):
+    m = re.search(r"^\s*version\s*=\s*(\d+)", text or "", re.M)
+    return int(m.group(1)) if m else None
 
 
 def status():
@@ -109,6 +157,7 @@ def status():
         "managed_here": bool(layer and dll and not plugin),
         "steps": steps,
         "conf": CONF if os.path.exists(CONF) else None,
+        "checked": list(CHECKED) + [os.path.join(lib, "steamapps/common/Lossless Scaling") for lib in _steam_libraries()],
     }
 
 
@@ -161,17 +210,23 @@ def _q(s):
     return '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def render_block(games):
-    """games: {appid: {"exe", "multiplier", "flow_scale", "performance_mode", "name"}} (enabled only)."""
+def render_block(games, version=2):
+    """games: {appid: {"exe", "multiplier", "flow_scale", "performance_mode", "name"}} (enabled only).
+    lsfg-vk 2.x uses [[profile]] + active_in; 1.x uses [[game]] + exe."""
     lines = [BEGIN]
     for app, g in sorted(games.items()):
         if not g.get("exe"):
             continue
+        if version == 1:
+            lines += ["", "[[game]]", f"exe = {_q(g['exe'])}"]
+        else:
+            lines += [
+                "",
+                "[[profile]]",
+                f"name = {_q('UltraMax ' + str(app) + (' ' + g['name'] if g.get('name') else ''))}",
+                f"active_in = [ {_q(g['exe'])} ]",
+            ]
         lines += [
-            "",
-            "[[profile]]",
-            f"name = {_q('UltraMax ' + str(app) + (' ' + g['name'] if g.get('name') else ''))}",
-            f"active_in = [ {_q(g['exe'])} ]",
             f"multiplier = {int(g.get('multiplier', 2))}",
             f"flow_scale = {float(g.get('flow_scale', 0.8)):.2f}",
             f"performance_mode = {'true' if g.get('performance_mode', True) else 'false'}",
@@ -207,7 +262,8 @@ def write_profiles(games):
             existing = f.read()
     except OSError:
         existing = ""
-    new = merge_conf(existing, render_block(games), st["dll"])
+    version = conf_version(existing) or 2
+    new = merge_conf(existing, render_block(games, version), st["dll"])
     os.makedirs(os.path.dirname(CONF), exist_ok=True)
     tmp = CONF + ".ultramax.tmp"
     with open(tmp, "w") as f:

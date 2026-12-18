@@ -48,5 +48,48 @@ class Conf(unittest.TestCase):
         self.assertNotIn("[[profile]]", fg.render_block({"1": {"exe": None}}))
 
 
+class Detect(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.home = tempfile.mkdtemp()
+        self._home, fg.HOME = fg.HOME, self.home
+
+    def tearDown(self):
+        fg.HOME = self._home
+
+    def _layer(self, name, body):
+        d = os.path.join(self.home, ".local/share/vulkan/implicit_layer.d")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, name), "w") as f:
+            f.write(body)
+
+    def test_v2_layer_name(self):
+        self._layer("VkLayer_LSFGVK_frame_generation.json", "{}")
+        self.assertTrue(fg.find_layer().endswith("VkLayer_LSFGVK_frame_generation.json"))
+
+    def test_legacy_layer_name(self):
+        self._layer("VkLayer_LS_frame_generation.json", '{"layer": {"name": "VK_LAYER_LS_frame_generation"}}')
+        self.assertIsNotNone(fg.find_layer())
+
+    def test_unrelated_layer_ignored(self):
+        self._layer("MangoHud.x86_64.json", '{"layer": {"name": "VK_LAYER_MANGOHUD_overlay"}}')
+        self.assertIsNone(fg.find_layer())
+        self.assertIn(os.path.join(self.home, ".local/share/vulkan/implicit_layer.d"), fg.CHECKED)
+
+    def test_plugin_by_manifest(self):
+        d = os.path.join(self.home, "homebrew/plugins/SomeFolder")
+        os.makedirs(d)
+        with open(os.path.join(d, "plugin.json"), "w") as f:
+            f.write('{"name": "Lossless Scaling", "publish": {"tags": ["lsfg"]}}')
+        self.assertEqual(fg.decky_lsfg_plugin(), "SomeFolder")
+
+    def test_v1_config_gets_game_tables(self):
+        text = fg.merge_conf("version = 1\n[global]\n", fg.render_block(GAMES, version=1))
+        d = tomllib.loads(text)
+        self.assertEqual(d["game"][0]["exe"], "RoadCraft.exe")
+        self.assertNotIn("profile", d)
+        self.assertEqual(fg.conf_version(text), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
